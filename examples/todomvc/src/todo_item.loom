@@ -1,0 +1,51 @@
+<script>
+import loom.reactivity
+import web.dom
+</script>
+
+<script setup name="TodoItemRow" props="app: TodoApp, itemSig: reactivity.Signal[TodoItem]">
+let itemId = itemSig.Peek().id
+
+let onToggle = (ev: dom.Event) => {
+	app.SetTodoCompleted(itemId, ev.checked)
+}
+
+let onStartEdit = () => {
+	app.StartEdit(itemId, itemSig.Peek().title)
+}
+
+let onDelete = () => {
+	app.DeleteTodo(itemId)
+}
+
+let onEditKey = (ev: dom.Event) => {
+	if ev.key == "Enter" {
+		app.CommitEdit(itemId)
+	} else if ev.key == "Escape" {
+		app.CancelEdit()
+	}
+}
+
+let onSave = () => {
+	app.CommitEdit(itemId)
+}
+
+let onCancel = () => {
+	app.CancelEdit()
+}
+</script>
+
+<template>
+	<li :id='"todo-${itemId}"' class="todo-item" :data-id="itemId" :class-completed="itemSig.Get().completed" :class-editing="app.editingId.Get() == itemId">
+		<div class="view">
+			<input type="checkbox" class="toggle" data-action="toggle" :checked="itemSig.Get().completed" @change="onToggle" />
+			<label class="todo-label" @dblclick="onStartEdit">{{ itemSig.Get().title }}</label>
+			<button type="button" class="destroy" aria-label="Delete" @click="onDelete">×</button>
+		</div>
+		<div class="edit-row" v-if="app.editingId.Get() == itemId">
+			<input type="text" class="edit-input" v-model="app.editDraft" @keydown="onEditKey" />
+			<button type="button" class="save-edit" @click="onSave">Save</button>
+			<button type="button" class="cancel-edit" @click="onCancel">Cancel</button>
+		</div>
+	</li>
+</template>

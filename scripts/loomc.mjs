@@ -529,6 +529,9 @@ function compileEventHandler(rawExpr, allScriptCode, ctx) {
 		}
 		return expr;
 	}
+	if (/\bev\b/.test(expr)) {
+		return `(ev: dom.Event) => {\n\t\t${expr}\n\t}`;
+	}
 	return `(ev: dom.Event) => {\n\t\t_ = ev\n\t\t${expr}\n\t}`;
 }
 
@@ -550,6 +553,7 @@ function compileComponentCallExpr(node, allScriptCode, ctx) {
 			name === 'v-else' ||
 			name === 'v-for' ||
 			name === ':key' ||
+			name === 'v-signal' ||
 			name === 'v-show'
 		) {
 			continue;
@@ -643,9 +647,14 @@ function compileVFor(node, forExpr, allScriptCode, ctx) {
 	const rawParam = (m[1] || m[2]).trim();
 	const listExpr = m[3].trim();
 	const keyAttr = node.attrs.find((a) => a.name === ':key');
+	const sigAttr = node.attrs.find((a) => a.name === 'v-signal');
 	const itemName = rawParam.split(':')[0].trim();
 	const keyExpr = keyAttr ? keyAttr.value.trim() : itemName;
 	const itemView = compileSingleNodeToViewExpr(node, allScriptCode, ctx);
+	if (sigAttr && sigAttr.value.trim()) {
+		const sigParam = sigAttr.value.trim();
+		return `loom.ForReactive(() => ${listExpr}, (${rawParam}) => "\${${keyExpr}}", (${sigParam}) => ${itemView})`;
+	}
 	return `loom.For(() => ${listExpr}, (${rawParam}) => "\${${keyExpr}}", (${rawParam}) => ${itemView})`;
 }
 
@@ -666,7 +675,8 @@ function compileElementToElExpr(node, allScriptCode, ctx, skipDirectives = false
 			name === 'v-else-if' ||
 			name === 'v-else' ||
 			name === 'v-for' ||
-			name === ':key'
+			name === ':key' ||
+			name === 'v-signal'
 		) {
 			if (skipDirectives) continue;
 			continue;
@@ -729,7 +739,9 @@ function compileElementToElExpr(node, allScriptCode, ctx, skipDirectives = false
 			} else if (attrName === 'disabled') {
 				chains.push(`.DynDisabled(() => ${value.trim()})`);
 			} else {
-				chains.push(`.DynAttrStr("${escapeLinString(attrName)}", () => "\${${value.trim()}}")`);
+				const expr = value.trim();
+				const dynExpr = expr.startsWith('"') && expr.endsWith('"') ? expr : `"\${${expr}}"`;
+				chains.push(`.DynAttrStr("${escapeLinString(attrName)}", () => ${dynExpr})`);
 			}
 			continue;
 		}
@@ -900,10 +912,10 @@ export function compileLoomSfc(source, options = {}) {
 
 	const combinedModule = moduleBlocks.join('\n\n').trim();
 	const autoImports = [];
-	if (!/\bimport\s+loom\b/.test(combinedModule)) {
+	if (!/^\s*import\s+loom\s*$/m.test(combinedModule)) {
 		autoImports.push('import loom');
 	}
-	if (ctx.usesDom && !/\bimport\s+web\.dom\b/.test(combinedModule)) {
+	if (ctx.usesDom && !/^\s*import\s+web\.dom\s*$/m.test(combinedModule)) {
 		autoImports.push('import web.dom');
 	}
 

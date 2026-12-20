@@ -1,0 +1,92 @@
+<script>
+import loom.reactivity
+import web.dom
+</script>
+
+<script setup name="RenderTodoView" props="app: TodoApp">
+let onDraftKey = (ev: dom.Event) => {
+	if ev.key == "Enter" {
+		_ = app.AddDraft()
+	}
+}
+
+let onAdd = () => {
+	_ = app.AddDraft()
+}
+
+let onSort = () => {
+	app.ToggleSortOrder()
+}
+
+let onToggleAll = () => {
+	app.ToggleAll()
+}
+
+let onClearCompleted = () => {
+	app.ClearCompleted()
+}
+
+let onFilterAll = () => {
+	app.router.Navigate("/all")
+}
+
+let onFilterActive = () => {
+	app.router.Navigate("/active")
+}
+
+let onFilterCompleted = () => {
+	app.router.Navigate("/completed")
+}
+
+let sortLabel = () => {
+	if app.sortDesc.Get() { return "Order: Desc" }
+	"Order: Asc"
+}
+
+let leftLabel = () => {
+	let n = app.activeCount.Get()
+	if n == 1 { return "1 item left" }
+	"${n} items left"
+}
+</script>
+
+<template>
+	<section id="todomvc-app" class="todoapp">
+		<header class="header">
+			<h1 id="app-title">todos</h1>
+			<div class="input-row">
+				<input id="new-todo" type="text" class="new-todo" placeholder="What needs to be done?" v-model="app.draft" @keydown="onDraftKey" />
+				<button id="add-btn" type="button" class="add-btn" @click="onAdd">Add</button>
+				<button id="sort-toggle" type="button" class="sort-btn" @click="onSort">{{ sortLabel() }}</button>
+			</div>
+		</header>
+
+		<section id="stats-panel" class="stats-panel">
+			<span id="stat-total" class="stat-pill">Total: {{ app.totalCount.Get() }}</span>
+			<span id="stat-active" class="stat-pill">Active: {{ app.activeCount.Get() }}</span>
+			<span id="stat-completed" class="stat-pill">Completed: {{ app.completedCount.Get() }}</span>
+			<span id="stat-filter" class="stat-pill">Filter: {{ app.filterMode.Get() }}</span>
+		</section>
+
+		<section id="todo-list-section" class="main" v-if="app.totalCount.Get() > 0">
+			<div class="bulk-bar">
+				<input id="toggle-all" type="checkbox" class="toggle-all" :checked="app.allCompleted.Get()" @change="onToggleAll" />
+				<label for="toggle-all">Mark all as complete</label>
+			</div>
+			<ul id="todo-list" class="todo-list">
+				<TodoItemRow v-for="(it: TodoItem) in app.visibleItems.Get()" :key="it.id" v-signal="sig: reactivity.Signal[TodoItem]" :app="app" :itemSig="sig" />
+			</ul>
+		</section>
+		<p id="empty-state" class="empty-state" v-else>No todos yet. Add one above!</p>
+
+		<footer id="todo-footer" class="footer">
+			<span id="todo-count" class="todo-count">{{ leftLabel() }}</span>
+			<ul class="filters">
+				<li><a id="filter-all" class="filter-link" href="#/all" :class-selected='app.filterMode.Get() == "all"' @click.prevent="onFilterAll">All</a></li>
+				<li><a id="filter-active" class="filter-link" href="#/active" :class-selected='app.filterMode.Get() == "active"' @click.prevent="onFilterActive">Active</a></li>
+				<li><a id="filter-completed" class="filter-link" href="#/completed" :class-selected='app.filterMode.Get() == "completed"' @click.prevent="onFilterCompleted">Completed</a></li>
+			</ul>
+			<button id="clear-completed" type="button" class="clear-completed" v-if="app.completedCount.Get() > 0" @click="onClearCompleted">Clear completed ({{ app.completedCount.Get() }})</button>
+		</footer>
+	</section>
+</template>
