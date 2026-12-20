@@ -1,32 +1,27 @@
 import http from 'node:http'
 import { createRequire } from 'node:module'
 import { existsSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { startDevServer } from '../../scripts/dev-server.mjs'
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
-const projectsRoot = resolve(__dirname, '..', '..', '..')
 
 function loadPlaywright() {
-  const candidates = [
-    process.env.PLAYWRIGHT_CORE,
-    resolve(projectsRoot, 'arena', '.lin', 'qa', 'package.json'),
-    'C:/Users/linxi/AppData/Local/mise/installs/node/26.1.0/node_modules/@playwright/mcp/package.json'
-  ].filter(Boolean)
-
-  for (const pkgPath of candidates) {
-    if (existsSync(pkgPath)) {
-      const req = createRequire(pkgPath)
-      try {
-        return req('playwright-core')
-      } catch {
-        // try next
-      }
+  if (process.env.PLAYWRIGHT_CORE) {
+    const req = createRequire(process.env.PLAYWRIGHT_CORE)
+    return req('playwright-core')
+  }
+  const req = createRequire(import.meta.url)
+  for (const pkg of ['playwright-core', 'playwright']) {
+    try {
+      return req(pkg)
+    } catch {
+      // try next
     }
   }
-  throw new Error('playwright-core not found; set PLAYWRIGHT_CORE or install playwright-core')
+  throw new Error('playwright-core not found; install playwright-core or set PLAYWRIGHT_CORE')
 }
 
 function findBrowserExecutable() {
@@ -83,7 +78,8 @@ async function run() {
 
   // Boot Loom's own zero-dependency dev-server.mjs!
   const devServer = await startDevServer({
-    root: projectsRoot,
+    root: __dirname,
+    entry: __dirname,
     port: 0,
     host: '127.0.0.1',
     watch: false
@@ -105,7 +101,7 @@ async function run() {
       if (msg.type() === 'error') consoleErrors.push(msg.text())
     })
 
-    const url = `${devServer.url}/loom/examples/showcase/index.html`
+    const url = `${devServer.url}/index.html`
     await page.goto(url, { waitUntil: 'load' })
     await page.evaluate(() => window.__showcaseReady)
     await page.waitForSelector('#showcase-app')

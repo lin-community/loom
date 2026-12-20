@@ -46,6 +46,7 @@ export function parseArgs(argv) {
 		entry: '',
 		out: '',
 		lin: process.env.LIN_BIN || 'lin',
+		webBridge: '',
 		watch: true,
 		buildOnStart: false,
 		sourcemap: true,
@@ -65,6 +66,8 @@ export function parseArgs(argv) {
 			opts.out = argv[++i];
 		} else if (arg === '--lin' && argv[i + 1]) {
 			opts.lin = argv[++i];
+		} else if (arg === '--web-bridge' && argv[i + 1]) {
+			opts.webBridge = path.resolve(argv[++i]);
 		} else if (arg === '--no-watch') {
 			opts.watch = false;
 		} else if (arg === '--no-sourcemap') {
@@ -87,8 +90,29 @@ export function startDevServer(options = {}) {
 	const entry = path.resolve(options.entry || root);
 	const out = options.out || '';
 	const linBin = options.lin || process.env.LIN_BIN || 'lin';
+	const explicitWebBridge = options.webBridge ? path.resolve(options.webBridge) : '';
 	const enableWatch = options.watch !== false;
 	const enableSourcemap = options.sourcemap !== false;
+
+	function resolveWebBridgePath() {
+		if (explicitWebBridge && fs.existsSync(explicitWebBridge)) {
+			return explicitWebBridge;
+		}
+		const bases = [entry, root];
+		for (const base of bases) {
+			let cur = base;
+			for (let depth = 0; depth < 5; depth += 1) {
+				const candidate = path.join(cur, '.lin', 'deps', 'web', 'bridge', 'lin-web.mjs');
+				if (fs.existsSync(candidate)) {
+					return candidate;
+				}
+				const parent = path.dirname(cur);
+				if (parent === cur) break;
+				cur = parent;
+			}
+		}
+		return '';
+	}
 
 	const sseClients = new Set();
 	let building = false;
@@ -235,6 +259,21 @@ export function startDevServer(options = {}) {
 	const server = http.createServer((req, res) => {
 		const url = new URL(req.url || '/', `http://${host}`);
 		const pathname = decodeURIComponent(url.pathname);
+
+		if (pathname === '/__loom/lin-web.mjs') {
+			const bridgePath = resolveWebBridgePath();
+			if (!bridgePath) {
+				res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+				res.end("lin-web.mjs not found. Run 'lin build --target js-none' first so .lin/deps/web/bridge/lin-web.mjs is installed.");
+				return;
+			}
+			res.writeHead(200, {
+				'Content-Type': 'application/javascript; charset=utf-8',
+				'Cache-Control': 'no-store',
+			});
+			res.end(fs.readFileSync(bridgePath));
+			return;
+		}
 
 		if (pathname === '/__loom_reload') {
 			res.writeHead(200, {

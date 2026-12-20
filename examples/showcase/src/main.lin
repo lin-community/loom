@@ -188,7 +188,7 @@ pub fun RenderShowcaseView(app: ShowcaseApp) -> loom.View {
 	var branches = List[loom.SwitchBranch].New()
 	branches.Push(loom.MatchBranch(() => {
 		let p = app.router.Path()
-		p == "/" || p == "/home" || p == "/loom/examples/showcase/index.html"
+		p == "/" || p == "/home" || p == "/index.html"
 	}, () => RenderHomePanel(app)))
 	branches.Push(loom.MatchBranch(() => app.router.Path() == "/portal", () => RenderPortalPanel(app)))
 	branches.Push(loom.MatchBranch(() => app.router.Path() == "/interop", () => RenderInteropPanel(app)))

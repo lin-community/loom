@@ -26,19 +26,18 @@ function toPosixPath(p) {
 export function createLoomApp(options) {
 	const targetDir = path.resolve(options.targetDir);
 	const pkgName = normalizePkgName(options.name || path.basename(targetDir));
-	const loomPath = options.loomPath
-		? toPosixPath(options.loomPath)
-		: toPosixPath(path.relative(targetDir, LOOM_REPO_ROOT) || '.');
-	const defaultWebAbs = path.resolve(LOOM_REPO_ROOT, '..', 'web');
-	const webPath = options.webPath
-		? toPosixPath(options.webPath)
-		: toPosixPath(path.relative(targetDir, defaultWebAbs));
-	const webBridgeUrl = options.webBridgeUrl || `${webPath}/bridge/lin-web.mjs`;
+	const loomDep = options.loomPath
+		? `loom = { path = "${toPosixPath(options.loomPath)}" }`
+		: '"lin-community/loom" = "^0.1.1"';
+	const webDep = options.webPath
+		? `web = { path = "${toPosixPath(options.webPath)}" }`
+		: '"lin-community/web" = "^0.1.0"';
+	const webBridgeUrl = options.webBridgeUrl || '/__loom/lin-web.mjs';
 
 	const replacements = {
 		'{{PKG_NAME}}': pkgName,
-		'{{LOOM_PATH}}': loomPath,
-		'{{WEB_PATH}}': webPath,
+		'{{LOOM_DEP}}': loomDep,
+		'{{WEB_DEP}}': webDep,
 		'{{WEB_BRIDGE_URL}}': webBridgeUrl,
 	};
 
@@ -61,7 +60,7 @@ export function createLoomApp(options) {
 
 	copyTree(TEMPLATE_DIR, targetDir);
 	const compiled = compileDirectory(targetDir);
-	return { targetDir, pkgName, loomPath, webPath, compiled };
+	return { targetDir, pkgName, loomDep, webDep, webBridgeUrl, compiled };
 }
 
 function parseCliArgs(argv) {

@@ -1,32 +1,26 @@
-import http from 'node:http'
 import { createRequire } from 'node:module'
-import { existsSync, readFileSync, statSync } from 'node:fs'
-import { extname, join, normalize, resolve } from 'node:path'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
+import { startDevServer } from '../../scripts/dev-server.mjs'
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
-// Serve D:\Lin\projects so both /loom/examples/todomvc/ and /web/bridge/lin-web.mjs resolve cleanly.
-const projectsRoot = resolve(__dirname, '..', '..', '..')
 
 function loadPlaywright() {
-  const candidates = [
-    process.env.PLAYWRIGHT_CORE,
-    resolve(projectsRoot, 'arena', '.lin', 'qa', 'package.json'),
-    'C:/Users/linxi/AppData/Local/mise/installs/node/26.1.0/node_modules/@playwright/mcp/package.json'
-  ].filter(Boolean)
-
-  for (const pkgPath of candidates) {
-    if (existsSync(pkgPath)) {
-      const req = createRequire(pkgPath)
-      try {
-        return req('playwright-core')
-      } catch {
-        // try next
-      }
+  if (process.env.PLAYWRIGHT_CORE) {
+    const req = createRequire(process.env.PLAYWRIGHT_CORE)
+    return req('playwright-core')
+  }
+  const req = createRequire(import.meta.url)
+  for (const pkg of ['playwright-core', 'playwright']) {
+    try {
+      return req(pkg)
+    } catch {
+      // try next
     }
   }
-  throw new Error('playwright-core not found; set PLAYWRIGHT_CORE or install playwright-core')
+  throw new Error('playwright-core not found; install playwright-core or set PLAYWRIGHT_CORE')
 }
 
 function findBrowserExecutable() {
@@ -43,50 +37,19 @@ function findBrowserExecutable() {
   return found
 }
 
-const MIME = {
-  '.html': 'text/html; charset=utf-8',
-  '.mjs': 'text/javascript; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.wasm': 'application/wasm',
-  '.json': 'application/json; charset=utf-8'
-}
-
-function startStaticServer(rootDir) {
-  return new Promise((resolveServer, rejectServer) => {
-    const server = http.createServer((req, res) => {
-      const urlPath = (req.url || '/').split('?')[0]
-      const rel = normalize(decodeURIComponent(urlPath)).replace(/^([/\\])+/, '')
-      const fullPath = resolve(rootDir, rel)
-      if (!fullPath.startsWith(rootDir)) {
-        res.writeHead(403)
-        res.end('Forbidden')
-        return
-      }
-      if (!existsSync(fullPath) || statSync(fullPath).isDirectory()) {
-        res.writeHead(404)
-        res.end(`Not Found: ${urlPath}`)
-        return
-      }
-      const ext = extname(fullPath).toLowerCase()
-      res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' })
-      res.end(readFileSync(fullPath))
-    })
-    server.on('error', rejectServer)
-    server.listen(0, '127.0.0.1', () => {
-      const addr = server.address()
-      resolveServer({ server, port: addr.port })
-    })
-  })
-}
-
 async function run() {
   const distFile = join(__dirname, 'dist', 'todomvc.mjs')
   assert.ok(existsSync(distFile), `Missing compiled bundle: ${distFile}`)
 
   const { chromium } = loadPlaywright()
   const executablePath = findBrowserExecutable()
-  const { server, port } = await startStaticServer(projectsRoot)
+  const devServer = await startDevServer({
+    root: __dirname,
+    entry: __dirname,
+    port: 0,
+    host: '127.0.0.1',
+    watch: false
+  })
   const browser = await chromium.launch({ executablePath, headless: true })
 
   const consoleErrors = []
@@ -100,7 +63,7 @@ async function run() {
       if (msg.type() === 'error') consoleErrors.push(msg.text())
     })
 
-    const url = `http://127.0.0.1:${port}/loom/examples/todomvc/index.html`
+    const url = `${devServer.url}/index.html`
     await page.goto(url, { waitUntil: 'load' })
     await page.evaluate(() => window.__todomvcReady)
     await page.waitForSelector('#todomvc-app')
@@ -259,7 +222,7 @@ async function run() {
     )
   } finally {
     await browser.close()
-    server.close()
+    await devServer.close()
   }
 }
 

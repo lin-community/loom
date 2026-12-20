@@ -7,5 +7,5 @@ description_zh = "基于 Loom（.loom 单文件组件）与 Lin 构建的起步�
 license = "Apache-2.0"
 
 [dependencies]
-loom = { path = "{{LOOM_PATH}}" }
-web = { path = "{{WEB_PATH}}" }
+{{LOOM_DEP}}
+{{WEB_DEP}}

@@ -10,7 +10,7 @@
     <div id="app"></div>
     <div id="hydrate-root"><div id="hydrate-widget"><span id="hydrate-count">Hydrated: 0</span><button id="hydrate-inc" type="button">+1</button></div></div>
     <script type="module">
-      import { loadLinWeb, registerHostFunc } from '../../../web/bridge/lin-web.mjs'
+      import { loadLinWeb, registerHostFunc } from '/__loom/lin-web.mjs'
 
       // Capture pre-rendered SSR DOM elements BEFORE Hydrate runs to prove strict === identity reuse!
       window.__preHydrateWidget = document.getElementById('hydrate-widget')
