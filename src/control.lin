@@ -4,6 +4,13 @@
 import web.dom
 import loom.reactivity
 
+fun NewChildScope(ownerScope: ?reactivity.Scope) -> reactivity.Scope {
+	match ownerScope {
+		.Some(owner) => owner.Run(() => reactivity.Scope.New())
+		.None => reactivity.Scope.NewDetached()
+	}
+}
+
 struct ShowState {
 	initialized: Bool
 	showing: Bool
@@ -31,6 +38,7 @@ fun DisposeShowBranch(st: ^ShowState) {
 /// mounting the new branch.
 pub fun Show(cond: () -> Bool, render: () -> View, fallback: () -> View) -> View {
 	View.New((parent: dom.NodeId, anchor: dom.NodeId) => {
+		let ownerScope = reactivity.CurrentScope()
 		let endAnchor = dom.CreateComment("show")
 		InsertNode(parent, endAnchor, anchor)
 
@@ -53,7 +61,7 @@ pub fun Show(cond: () -> Bool, render: () -> View, fallback: () -> View) -> View
 				DisposeShowBranch(st)
 				st.initialized = true
 				st.showing = next
-				let childScope = reactivity.Scope.NewDetached()
+				let childScope = NewChildScope(ownerScope)
 				st.branchScope = childScope
 				st.hasScope = true
 				let view = childScope.Run(() => {
@@ -77,6 +85,238 @@ pub fun Show(cond: () -> Bool, render: () -> View, fallback: () -> View) -> View
 /// Convenience conditional view without a fallback branch.
 pub fun ShowWhen(cond: () -> Bool, render: () -> View) -> View {
 	Show(cond, render, () => Empty())
+}
+
+// ============================================================================
+// Multi-branch `Switch` / `MatchBranch` Control Flow
+// ============================================================================
+
+/// A single conditional branch for `Switch`.
+pub struct SwitchBranch {
+	pub cond: () -> Bool
+	pub render: () -> View
+}
+
+/// Convenience constructor for a `SwitchBranch`.
+pub fun MatchBranch(cond: () -> Bool, render: () -> View) -> SwitchBranch {
+	SwitchBranch{ cond: cond; render: render }
+}
+
+struct SwitchState {
+	activeIndex: I64
+	hasScope: Bool
+	branchScope: reactivity.Scope
+	branchNodes: List[dom.NodeId]
+}
+
+fun DisposeSwitchBranch(st: ^SwitchState) {
+	if st.hasScope {
+		st.hasScope = false
+		st.branchScope.Dispose()
+	}
+	for i in 0..st.branchNodes.Len() {
+		if let .Some(n) = st.branchNodes.Get(i) {
+			dom.RemoveNode(n)
+		}
+	}
+	st.branchNodes.Clear()
+}
+
+/// Evaluates `branches` in order and mounts the first matching branch (or `fallback`
+/// if none match), anchored by a Comment node. Switching branches automatically
+/// disposes the previous branch's `Scope` (zero Effect/listener leaks).
+pub fun Switch(branches: List[SwitchBranch], fallback: () -> View) -> View {
+	View.New((parent: dom.NodeId, anchor: dom.NodeId) => {
+		let ownerScope = reactivity.CurrentScope()
+		let endAnchor = dom.CreateComment("switch")
+		InsertNode(parent, endAnchor, anchor)
+
+		let st = box SwitchState{
+			activeIndex: -2
+			hasScope: false
+			branchScope: reactivity.Scope.NewDetached()
+			branchNodes: List[dom.NodeId].New()
+		}
+		st.branchScope.Dispose()
+
+		reactivity.OnCleanup(() => { DisposeSwitchBranch(st) })
+
+		_ = reactivity.Effect(() => {
+			var nextIdx = -1
+			for i in 0..branches.Len() {
+				if let .Some(br) = branches.Get(i) {
+					let condFn = br.cond
+					if condFn() {
+						nextIdx = i
+						break
+					}
+				}
+			}
+			if st.activeIndex == nextIdx { return }
+			reactivity.Untrack(() => {
+				DisposeSwitchBranch(st)
+				st.activeIndex = nextIdx
+				let childScope = NewChildScope(ownerScope)
+				st.branchScope = childScope
+				st.hasScope = true
+				let view = childScope.Run(() => {
+					if nextIdx >= 0 {
+						if let .Some(br) = branches.Get(nextIdx) {
+							let renderFn = br.render
+							return renderFn()
+						}
+					}
+					fallback()
+				})
+				let mounted = childScope.Run(() => view.MountInto(parent, endAnchor))
+				st.branchNodes = mounted
+			})
+		})
+
+		var out = List[dom.NodeId].New()
+		out.Push(endAnchor)
+		out
+	})
+}
+
+/// Convenience `Switch` without a fallback branch.
+pub fun SwitchWhen(branches: List[SwitchBranch]) -> View {
+	Switch(branches, () => Empty())
+}
+
+// ============================================================================
+// `Portal` — Mount into an arbitrary target DOM node owned by current Scope
+// ============================================================================
+
+struct PortalState {
+	disposed: Bool
+	portalScope: reactivity.Scope
+	nodes: List[dom.NodeId]
+}
+
+/// Mounts `render()` into `target` (e.g. `dom.DocumentBody()` or a modal root)
+/// while keeping its reactive lifecycle owned by the enclosing `Scope`.
+/// When the enclosing `Scope` disposes, all portal `Effect`s, listeners, and
+/// mounted DOM nodes are cleanly removed from `target`.
+pub fun Portal(target: dom.NodeId, render: () -> View) -> View {
+	View.New((parent: dom.NodeId, anchor: dom.NodeId) => {
+		let ownerScope = reactivity.CurrentScope()
+		let placeholder = dom.CreateComment("portal")
+		InsertNode(parent, placeholder, anchor)
+
+		let portalScope = NewChildScope(ownerScope)
+		let mounted = reactivity.Untrack(() => {
+			let view = portalScope.Run(render)
+			portalScope.Run(() => view.MountInto(target, dom.NodeId.Invalid()))
+		})
+
+		let st = box PortalState{ disposed: false; portalScope: portalScope; nodes: mounted }
+
+		reactivity.OnCleanup(() => {
+			if st.disposed { return }
+			st.disposed = true
+			st.portalScope.Dispose()
+			for i in 0..st.nodes.Len() {
+				if let .Some(n) = st.nodes.Get(i) {
+					dom.RemoveNode(n)
+				}
+			}
+			st.nodes.Clear()
+		})
+
+		var out = List[dom.NodeId].New()
+		out.Push(placeholder)
+		out
+	})
+}
+
+// ============================================================================
+// `ResourceView` / `Suspense` — Declarative Async Resource View
+// ============================================================================
+
+struct ResourceViewState {
+	lastKind: I64
+	hasScope: Bool
+	branchScope: reactivity.Scope
+	branchNodes: List[dom.NodeId]
+}
+
+fun DisposeResourceBranch(st: ^ResourceViewState) {
+	if st.hasScope {
+		st.hasScope = false
+		st.branchScope.Dispose()
+	}
+	for i in 0..st.branchNodes.Len() {
+		if let .Some(n) = st.branchNodes.Get(i) {
+			dom.RemoveNode(n)
+		}
+	}
+	st.branchNodes.Clear()
+}
+
+/// Declaratively renders a `reactivity.Resource[T]` across its `Pending`, `Failed`,
+/// and `Ready` states, anchored by a Comment node. Automatically disposes the previous
+/// branch `Scope` on state transitions (zero Effect/listener leaks).
+pub fun ResourceView[T](resource: reactivity.Resource[T], loading: () -> View, error: (String) -> View, ready: (T) -> View) -> View {
+	View.New((parent: dom.NodeId, anchor: dom.NodeId) => {
+		let ownerScope = reactivity.CurrentScope()
+		let endAnchor = dom.CreateComment("resource")
+		InsertNode(parent, endAnchor, anchor)
+
+		let st = box ResourceViewState{
+			lastKind: 0
+			hasScope: false
+			branchScope: reactivity.Scope.NewDetached()
+			branchNodes: List[dom.NodeId].New()
+		}
+		st.branchScope.Dispose()
+
+		reactivity.OnCleanup(() => { DisposeResourceBranch(st) })
+
+		_ = reactivity.Effect(() => {
+			let curState = resource.State()
+			var nextKind = 1
+			match curState {
+				.Pending => {
+					nextKind = 1
+				}
+				.Ready(_) => {
+					nextKind = 2
+				}
+				.Failed(_) => {
+					nextKind = 3
+				}
+			}
+			// Avoid tearing down loading UI on redundant Pending -> Pending notifications.
+			if st.lastKind == 1 && nextKind == 1 { return }
+
+			reactivity.Untrack(() => {
+				DisposeResourceBranch(st)
+				st.lastKind = nextKind
+				let childScope = NewChildScope(ownerScope)
+				st.branchScope = childScope
+				st.hasScope = true
+				let view = childScope.Run(() => {
+					match curState {
+						.Pending => loading()
+						.Ready(val) => ready(val)
+						.Failed(err) => error(err)
+					}
+				})
+				let mounted = childScope.Run(() => view.MountInto(parent, endAnchor))
+				st.branchNodes = mounted
+			})
+		})
+
+		var out = List[dom.NodeId].New()
+		out.Push(endAnchor)
+		out
+	})
+}
+
+/// Suspense-style alias for `ResourceView`.
+pub fun Suspense[T](resource: reactivity.Resource[T], fallback: () -> View, error: (String) -> View, render: (T) -> View) -> View {
+	ResourceView(resource, fallback, error, render)
 }
 
 // ============================================================================
@@ -198,6 +438,7 @@ fun IsAlreadyBefore(nodes: List[dom.NodeId], nextAnchor: dom.NodeId) -> Bool {
 /// - Reordered items perform minimal DOM moves guided by Longest Increasing Subsequence (LIS).
 pub fun For[T](items: () -> List[T], keyFn: (T) -> String, render: (T) -> View) -> View {
 	View.New((parent: dom.NodeId, anchor: dom.NodeId) => {
+		let ownerScope = reactivity.CurrentScope()
 		let endAnchor = dom.CreateComment("for")
 		InsertNode(parent, endAnchor, anchor)
 
@@ -246,7 +487,7 @@ pub fun For[T](items: () -> List[T], keyFn: (T) -> String, render: (T) -> View) 
 							}
 						}
 						if !reused {
-							let itemScope = reactivity.Scope.NewDetached()
+							let itemScope = NewChildScope(ownerScope)
 							let view = itemScope.Run(() => render(item))
 							let created = box KeyedEntry[T]{
 								key: k

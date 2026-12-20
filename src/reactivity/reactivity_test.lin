@@ -570,3 +570,186 @@ fun TestDeepDiamondAndComputedDynamicBranch(t: ^testing.Test) {
 
 	t.Equal(ActiveEffectCount(), baseEffects)
 }
+
+@Test
+fun TestContextNestedOverrideFallbackAndDisposal(t: ^testing.Test) {
+	let baseEffects = ActiveEffectCount()
+	let baseScopes = ActiveScopeCount()
+
+	let themeCtx = CreateContext("light")
+	let levelCtx = CreateContext(0)
+
+	// Outside any scope: returns defaultValue.
+	t.Equal(UseContext(themeCtx), "light")
+	t.Assert(!HasContext(themeCtx))
+
+	let root = Scope.NewDetached()
+	let log = NewLog()
+
+	root.Run(() => {
+		// Before Provide: still defaultValue.
+		t.Equal(UseContext(themeCtx), "light")
+		t.Assert(!HasContext(themeCtx))
+
+		Provide(themeCtx, "dark")
+		Provide(levelCtx, 1)
+		t.Equal(UseContext(themeCtx), "dark")
+		t.Equal(UseContext(levelCtx), 1)
+		t.Assert(HasContext(themeCtx))
+
+		// Nested child scope inherits parent context and can override locally.
+		let childA = Scope.New()
+		childA.Run(() => {
+			t.Equal(UseContext(themeCtx), "dark")
+			Provide(themeCtx, "neon")
+			Provide(levelCtx, 2)
+			t.Equal(UseContext(themeCtx), "neon")
+			t.Equal(UseContext(levelCtx), 2)
+
+			let grand = Scope.New()
+			grand.Run(() => {
+				t.Equal(UseContext(themeCtx), "neon")
+				t.Equal(UseContext(levelCtx), 2)
+				// Effect inside grandchild inherits context through Effect's innerScope.
+				_ = Effect(() => { log.items.Push("${UseContext(themeCtx)}-${I64ToString(UseContext(levelCtx))}") })
+			})
+		})
+
+		// Sibling child scope still sees root's "dark", unaffected by childA's override.
+		let childB = Scope.New()
+		childB.Run(() => {
+			t.Equal(UseContext(themeCtx), "dark")
+			t.Equal(UseContext(levelCtx), 1)
+		})
+	})
+
+	t.Equal(log.items.Len(), 1)
+	t.Equal(log.items.Get(0) ?? "", "neon-2")
+
+	root.Dispose()
+	t.Equal(ActiveScopeCount(), baseScopes)
+	t.Equal(ActiveEffectCount(), baseEffects)
+	// Outside disposed scope: back to default.
+	t.Equal(UseContext(themeCtx), "light")
+}
+
+struct PendingReq {
+	id: I64
+	resolve: (String) -> Unit
+	reject: (String) -> Unit
+}
+
+struct ReqQueue {
+	items: List[^PendingReq]
+}
+
+@Test
+fun TestResourceRaceGuardRefetchMutateAndScopeDisposal(t: ^testing.Test) {
+	let baseEffects = ActiveEffectCount()
+	let baseScopes = ActiveScopeCount()
+
+	let userId = Signal.New(1)
+	let queue = box ReqQueue{ items: List.New() }
+	let observedStates = NewLog()
+
+	let root = Scope.NewDetached()
+	let resBox = root.Run(() => {
+		let res = CreateResource[I64, String](() => userId.Get(), (id, resolve, reject) => { queue.items.Push(box PendingReq{ id: id; resolve: resolve; reject: reject }) })
+		_ = Effect(() => {
+			match res.State() {
+				.Pending => observedStates.items.Push("pending")
+				.Ready(v) => observedStates.items.Push("ready:${v}")
+				.Failed(e) => observedStates.items.Push("failed:${e}")
+			}
+		})
+		res
+	})
+
+	// Initial fetch triggered for id=1.
+	t.Assert(resBox.Loading())
+	t.Equal(resBox.Data(), .None)
+	t.Equal(resBox.Error(), .None)
+	t.Equal(queue.items.Len(), 1)
+
+	// Trigger a second request (id=2) before request #1 resolves.
+	userId.Set(2)
+	t.Equal(queue.items.Len(), 2)
+	t.Assert(resBox.Loading())
+
+	// Resolve stale request #1: must be discarded by sequence guard!
+	if let .Some(req1) = queue.items.Get(0) {
+		req1.resolve("user-1-stale")
+	}
+	t.Assert(resBox.Loading())
+	t.Equal(resBox.Data(), .None)
+
+	// Resolve latest request #2: transitions to Ready("user-2").
+	if let .Some(req2) = queue.items.Get(1) {
+		req2.resolve("user-2")
+	}
+	t.Assert(!resBox.Loading())
+	t.Equal(resBox.Data(), .Some("user-2"))
+	t.Equal(resBox.Error(), .None)
+
+	// Refetch triggers request #3 and enters Pending.
+	resBox.Refetch()
+	t.Equal(queue.items.Len(), 3)
+	t.Assert(resBox.Loading())
+
+	// Reject request #3 -> Failed.
+	if let .Some(req3) = queue.items.Get(2) {
+		req3.reject("timeout")
+	}
+	t.Assert(!resBox.Loading())
+	t.Equal(resBox.Data(), .None)
+	t.Equal(resBox.Error(), .Some("timeout"))
+
+	// Refetch (#4), then Mutate before #4 resolves -> stale #4 must be discarded.
+	resBox.Refetch()
+	t.Equal(queue.items.Len(), 4)
+	resBox.Mutate("optimistic-user")
+	t.Equal(resBox.Data(), .Some("optimistic-user"))
+	if let .Some(req4) = queue.items.Get(3) {
+		req4.resolve("stale-after-mutate")
+	}
+	t.Equal(resBox.Data(), .Some("optimistic-user"))
+
+	// Refetch (#5), then dispose enclosing Scope before #5 resolves -> discarded & zero leak!
+	resBox.Refetch()
+	t.Equal(queue.items.Len(), 5)
+	let statesBeforeDispose = observedStates.items.Len()
+	root.Dispose()
+	t.Assert(resBox.IsDisposed())
+	t.Equal(ActiveScopeCount(), baseScopes)
+	t.Equal(ActiveEffectCount(), baseEffects)
+
+	if let .Some(req5) = queue.items.Get(4) {
+		req5.resolve("late-after-dispose")
+	}
+	t.Equal(observedStates.items.Len(), statesBeforeDispose)
+}
+
+@Test
+fun TestManualResourceLifecycle(t: ^testing.Test) {
+	let baseEffects = ActiveEffectCount()
+	let baseScopes = ActiveScopeCount()
+	let queue = box ReqQueue{ items: List.New() }
+
+	let root = Scope.NewDetached()
+	let res = root.Run(() => { CreateManualResource[String]((resolve, reject) => { queue.items.Push(box PendingReq{ id: 0; resolve: resolve; reject: reject }) }) })
+
+	t.Assert(res.Loading())
+	t.Equal(queue.items.Len(), 1)
+	if let .Some(req) = queue.items.Get(0) {
+		req.resolve("hello")
+	}
+	t.Equal(res.Data(), .Some("hello"))
+
+	res.Fail("manual-err")
+	t.Equal(res.Error(), .Some("manual-err"))
+
+	root.Dispose()
+	t.Assert(res.IsDisposed())
+	t.Equal(ActiveScopeCount(), baseScopes)
+	t.Equal(ActiveEffectCount(), baseEffects)
+}

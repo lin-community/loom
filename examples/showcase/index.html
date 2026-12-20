@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Loom Phase 2 Showcase</title>
+    <link rel="icon" href="data:," />
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module">
+      import { loadLinWeb, registerHostFunc } from '../../../web/bridge/lin-web.mjs'
+
+      registerHostFunc('greet', (name) => `Hello from JS, ${name}!`)
+
+      window.__showcaseReady = loadLinWeb(new URL('./dist/showcase.mjs', import.meta.url), {
+        entry: 'Mount'
+      }).then((res) => {
+        window.__linBridge = res.bridge
+        window.__linMod = res.mod
+        return res
+      })
+    </script>
+  </body>
+</html>

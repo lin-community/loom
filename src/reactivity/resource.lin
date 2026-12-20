@@ -1,0 +1,185 @@
+//! Async resource primitive (`Resource[T]` / `CreateResource`) with reactive
+//! `Pending` / `Ready(T)` / `Failed(String)` state, stale-response race guard,
+//! `Refetch`, optimistic `Mutate`, and automatic `Scope` disposal cancellation.
+
+/// Lifecycle state of an asynchronous `Resource[T]`.
+pub enum ResourceState[T] {
+	Pending
+	Ready(T)
+	Failed(String)
+}
+
+struct ResourceData[T] {
+	stateSig: Signal[ResourceState[T]]
+	requestSeq: I64
+	disposed: Bool
+	refetchFn: ?(() -> Unit)
+	sourceEffect: ?EffectHandle
+}
+
+/// A reactive async resource handle. Cheap to copy by handle.
+pub struct Resource[T] {
+	inner: ^ResourceData[T]
+}
+
+fun DisposeResourceData[T](data: ^ResourceData[T]) {
+	if data.disposed { return }
+	data.disposed = true
+	data.requestSeq += 1
+	if let .Some(eff) = data.sourceEffect {
+		eff.Dispose()
+	}
+	data.sourceEffect = .None
+	data.refetchFn = .None
+}
+
+def[T] Resource[T] {
+	/// Reads the current `ResourceState[T]` reactively.
+	pub fun State(self) -> ResourceState[T] {
+		self.inner.stateSig.Get()
+	}
+
+	/// Reads the current `ResourceState[T]` without tracking dependencies.
+	pub fun PeekState(self) -> ResourceState[T] {
+		self.inner.stateSig.Peek()
+	}
+
+	/// Returns `true` while the resource is in the `Pending` state (reactive).
+	pub fun Loading(self) -> Bool {
+		match self.State() {
+			.Pending => true
+			_ => false
+		}
+	}
+
+	/// Returns `.Some(value)` when `Ready`, or `.None` otherwise (reactive).
+	pub fun Data(self) -> ?T {
+		match self.State() {
+			.Ready(v) => .Some(v)
+			_ => .None
+		}
+	}
+
+	/// Returns `.Some(err)` when `Failed`, or `.None` otherwise (reactive).
+	pub fun Error(self) -> ?String {
+		match self.State() {
+			.Failed(e) => .Some(e)
+			_ => .None
+		}
+	}
+
+	/// Re-triggers the underlying fetcher. Any earlier in-flight request is
+	/// automatically invalidated by the sequence guard.
+	pub fun Refetch(self) {
+		if self.inner.disposed { return }
+		if let .Some(fn) = self.inner.refetchFn {
+			fn()
+		}
+	}
+
+	/// Directly sets the resource to `Ready(val)` and invalidates any earlier
+	/// in-flight request so stale responses cannot overwrite the mutated value.
+	pub fun Mutate(self, val: T) {
+		if self.inner.disposed { return }
+		self.inner.requestSeq += 1
+		self.inner.stateSig.Set(.Ready(val))
+	}
+
+	/// Directly sets the resource to `Failed(err)` and invalidates any earlier
+	/// in-flight request.
+	pub fun Fail(self, err: String) {
+		if self.inner.disposed { return }
+		self.inner.requestSeq += 1
+		self.inner.stateSig.Set(.Failed(err))
+	}
+
+	/// Disposes this resource, stops source tracking, and discards any
+	/// in-flight callbacks. Idempotent.
+	pub fun Dispose(self) {
+		DisposeResourceData(self.inner)
+	}
+
+	/// Returns `true` if this resource has been disposed.
+	pub fun IsDisposed(self) -> Bool {
+		self.inner.disposed
+	}
+}
+
+/// Creates a source-driven reactive async `Resource[T]`.
+/// Whenever reactive dependencies read inside `source()` change (or `Refetch()`
+/// is called), `fetcher(srcVal, resolve, reject)` is invoked untracked.
+/// Older in-flight responses are discarded if a newer request starts or the
+/// enclosing `Scope` is disposed.
+pub fun CreateResource[S, T](source: () -> S, fetcher: (S, (T) -> Unit, (String) -> Unit) -> Unit) -> Resource[T] {
+	let data = box ResourceData[T]{
+		stateSig: Signal[ResourceState[T]].New(.Pending)
+		requestSeq: 0
+		disposed: false
+		refetchFn: .None
+		sourceEffect: .None
+	}
+
+	let runWithSource = (srcVal: S) => {
+		if data.disposed { return }
+		data.requestSeq += 1
+		let seq = data.requestSeq
+		data.stateSig.Set(.Pending)
+		let resolve = (val: T) => {
+			if data.disposed || data.requestSeq != seq { return }
+			data.stateSig.Set(.Ready(val))
+		}
+		let reject = (err: String) => {
+			if data.disposed || data.requestSeq != seq { return }
+			data.stateSig.Set(.Failed(err))
+		}
+		Untrack(() => fetcher(srcVal, resolve, reject))
+	}
+
+	data.refetchFn = .Some(() => {
+		let cur = Untrack(() => source())
+		runWithSource(cur)
+	})
+
+	let eff = Effect(() => {
+		let srcVal = source()
+		Untrack(() => runWithSource(srcVal))
+	})
+	data.sourceEffect = .Some(eff)
+
+	OnCleanup(() => DisposeResourceData(data))
+	Resource{ inner: data }
+}
+
+/// Creates a standalone async `Resource[T]` with no reactive source signal.
+/// Fetches immediately on creation and again on `Refetch()`. Automatically
+/// cancels in-flight callbacks when the enclosing `Scope` is disposed.
+pub fun CreateManualResource[T](fetcher: ((T) -> Unit, (String) -> Unit) -> Unit) -> Resource[T] {
+	let data = box ResourceData[T]{
+		stateSig: Signal[ResourceState[T]].New(.Pending)
+		requestSeq: 0
+		disposed: false
+		refetchFn: .None
+		sourceEffect: .None
+	}
+
+	let runFetch = () => {
+		if data.disposed { return }
+		data.requestSeq += 1
+		let seq = data.requestSeq
+		data.stateSig.Set(.Pending)
+		let resolve = (val: T) => {
+			if data.disposed || data.requestSeq != seq { return }
+			data.stateSig.Set(.Ready(val))
+		}
+		let reject = (err: String) => {
+			if data.disposed || data.requestSeq != seq { return }
+			data.stateSig.Set(.Failed(err))
+		}
+		Untrack(() => fetcher(resolve, reject))
+	}
+
+	data.refetchFn = .Some(runFetch)
+	OnCleanup(() => DisposeResourceData(data))
+	runFetch()
+	Resource{ inner: data }
+}

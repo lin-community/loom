@@ -1,0 +1,214 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.strings
+import std.testing
+import web
+import web.dom
+import web.window
+import web.fetch
+import web.ws
+import web.interop
+import loom
+import loom.reactivity
+
+struct PendingResolver {
+	resolve: ?((String) -> Unit)
+}
+
+struct WsLog {
+	opened: Bool
+	messages: List[String]
+	closedCode: I32
+	closedReason: String
+}
+
+fun MustQuery(t: ^testing.Test, selector: String) -> dom.NodeId {
+	match dom.QuerySelector(selector) {
+		.Some(n) => n
+		.None => {
+			t.Fail("expected selector to match: ${selector}")
+			dom.NodeId.Invalid()
+		}
+	}
+}
+
+@Test
+fun TestPhase2ContextSwitchPortalHistoryRouterInteropAndZeroLeak(t: ^testing.Test) {
+	web.Reset()
+	let preEffects = reactivity.ActiveEffectCount()
+	let preScopes = reactivity.ActiveScopeCount()
+	let preListeners = dom.ActiveListenerCount()
+	let prePopState = window.ActivePopStateListenerCount()
+	let preResize = dom.ActiveResizeObserverCount()
+
+	interop.RegisterMock("greet", (payload: String) => "Hello, ${payload}!")
+
+	let appContainer = dom.CreateElement("div")
+	dom.SetAttr(appContainer, "id", "app")
+	dom.AppendChild(dom.DocumentBody(), appContainer)
+
+	let handle = MountShowcaseApp(appContainer)
+
+	// 1. HistoryRouter registered exactly 1 popstate listener
+	t.Equal(window.ActivePopStateListenerCount(), prePopState + 1)
+
+	// 2. Initial "/" route -> Switch renders #panel-home, Context & nested override work
+	t.Equal(dom.GetText(MustQuery(t, "#outer-theme")), "Outer: light")
+	t.Equal(dom.GetText(MustQuery(t, "#nested-theme")), "Nested: accent")
+	t.Equal(dom.ActiveResizeObserverCount(), preResize + 1)
+
+	// ResizeObserver receives rect updates
+	let resizeBox = MustQuery(t, "#resize-box")
+	dom.DispatchResize(resizeBox, dom.Rect{
+		x: 0.0
+		y: 0.0
+		width: 320.0
+		height: 120.0
+	})
+	t.Assert(dom.GetText(resizeBox).Contains("320"))
+
+	// Toggle outer Context theme -> outer updates, nested override stays "accent"
+	dom.DispatchClick(MustQuery(t, "#theme-toggle"))
+	t.Equal(dom.GetText(MustQuery(t, "#outer-theme")), "Outer: dark")
+	t.Equal(dom.GetText(MustQuery(t, "#nested-theme")), "Nested: accent")
+
+	// 3. Navigate to /portal via HistoryRouter PushState -> Switch swaps & cleans up ResizeObserver!
+	dom.DispatchClick(MustQuery(t, "#nav-portal"))
+	t.Equal(window.GetPathname(), "/portal")
+	t.Equal(dom.QuerySelector("#panel-home"), .None)
+	t.Equal(dom.ActiveResizeObserverCount(), preResize)
+	t.Equal(dom.QuerySelector("#portal-modal"), .None)
+
+	// Capture pre-modal counts
+	let preModalListeners = dom.ActiveListenerCount()
+	let preModalEffects = reactivity.ActiveEffectCount()
+
+	// Open modal -> Portal mounts #portal-modal directly under DocumentBody and inherits Context ("dark")!
+	dom.DispatchClick(MustQuery(t, "#toggle-modal"))
+	let modalNode = MustQuery(t, "#portal-modal")
+	t.Equal(dom.ParentNode(modalNode), .Some(dom.DocumentBody()))
+	t.Equal(dom.GetText(MustQuery(t, "#portal-theme")), "Portal theme: dark")
+
+	// Close modal via Portal's own button -> #portal-modal unmounted from DocumentBody with zero leak!
+	dom.DispatchClick(MustQuery(t, "#close-modal-btn"))
+	t.Equal(dom.QuerySelector("#portal-modal"), .None)
+	t.Equal(dom.ActiveListenerCount(), preModalListeners)
+	t.Equal(reactivity.ActiveEffectCount(), preModalEffects)
+
+	// 4. Navigate to /interop -> Switch renders #panel-interop -> CallJs returns mocked value
+	dom.DispatchClick(MustQuery(t, "#nav-interop"))
+	t.Equal(window.GetPathname(), "/interop")
+	dom.DispatchClick(MustQuery(t, "#interop-btn"))
+	t.Equal(dom.GetText(MustQuery(t, "#interop-result")), "Hello, Loom!")
+
+	// 5. PopState to unknown route -> Switch renders fallback branch
+	window.DispatchPopState("/does-not-exist")
+	t.Equal(dom.GetText(MustQuery(t, "#fallback-msg")), "Unknown route: /does-not-exist")
+
+	// 6. Unmount entire app -> ALL active counters return strictly to pre-mount baseline!
+	handle.Unmount()
+	t.Equal(reactivity.ActiveEffectCount(), preEffects)
+	t.Equal(reactivity.ActiveScopeCount(), preScopes)
+	t.Equal(dom.ActiveListenerCount(), preListeners)
+	t.Equal(window.ActivePopStateListenerCount(), prePopState)
+	t.Equal(dom.ActiveResizeObserverCount(), preResize)
+}
+
+@Test
+fun TestPhase2ResourceFetchRaceGuardAndWebSocketZeroLeak(t: ^testing.Test) {
+	web.Reset()
+	let preEffects = reactivity.ActiveEffectCount()
+	let preScopes = reactivity.ActiveScopeCount()
+	let preListeners = dom.ActiveListenerCount()
+	let preSockets = ws.ActiveSocketCount()
+
+	// 1. Resource + web.fetch + Suspense (ResourceView)
+	fetch.MockResponse("https://api.test/item/1", 200i32, "Item One")
+	let itemId = reactivity.Signal.New(1)
+	let fetchRes = reactivity.CreateResource(() => itemId.Get(), (id: I64, resolve: (String) -> Unit, reject: (String) -> Unit) => {
+		_ = fetch.Get("https://api.test/item/${id}", (resp: fetch.FetchResponse) => {
+			if resp.ok {
+				resolve(resp.body)
+			} else {
+				reject("HTTP ${resp.status}")
+			}
+		})
+	})
+
+	let root = dom.DocumentBody()
+	let handle = loom.Mount(root, () => { loom.Div().Id("resource-host").Child(loom.Suspense(fetchRes, () => { loom.Span().Id("res-loading").Text("Loading...").Build() }, (err: String) => { loom.Span().Id("res-error").Text("Err: ${err}").Build() }, (data: String) => { loom.Span().Id("res-data").Text("Data: ${data}").Build() })).Build() })
+	t.Equal(dom.GetText(MustQuery(t, "#res-data")), "Data: Item One")
+
+	// 2. Resource race-condition guard: stale request 1 resolves AFTER request 2 -> must be discarded!
+	let req1 = box PendingResolver{ resolve: .None }
+	let req2 = box PendingResolver{ resolve: .None }
+	let query = reactivity.Signal.New(1)
+	let raceRes = reactivity.CreateResource(() => query.Get(), (q: I64, resolve: (String) -> Unit, reject: (String) -> Unit) => {
+		_ = reject
+		if q == 1 {
+			req1.resolve = .Some(resolve)
+		} else {
+			req2.resolve = .Some(resolve)
+		}
+	})
+
+	// Trigger request 2 before request 1 finishes
+	query.Set(2)
+	if let .Some(r2) = req2.resolve {
+		r2("fresh-v2")
+	}
+	t.Equal(raceRes.Data(), .Some("fresh-v2"))
+
+	// Now stale request 1 resolves -> MUST be ignored by race guard!
+	if let .Some(r1) = req1.resolve {
+		r1("stale-v1")
+	}
+	t.Equal(raceRes.Data(), .Some("fresh-v2"))
+
+	// Dispose resources & unmount
+	fetchRes.Dispose()
+	raceRes.Dispose()
+	handle.Unmount()
+
+	// 3. WebSocket full lifecycle (Connect -> Open -> Send -> Message -> Close -> 0 active sockets)
+	let log = box WsLog{
+		opened: false
+		messages: List[String].New()
+		closedCode: 0i32
+		closedReason: ""
+	}
+	let sock = ws.Connect("wss://echo.test/ws")
+	t.Equal(ws.ActiveSocketCount(), preSockets + 1)
+	ws.OnOpen(sock, () => {
+		log.opened = true
+	})
+	ws.OnMessage(sock, (msg: String) => { log.messages.Push(msg) })
+	ws.OnClose(sock, (code: I32, reason: String) => {
+		log.closedCode = code
+		log.closedReason = reason
+	})
+
+	ws.SimulateOpen(sock)
+	t.Assert(log.opened)
+	t.Equal(ws.ReadyState(sock), ws.WS_OPEN)
+
+	ws.Send(sock, "ping")
+	let sent = ws.SentMessages(sock)
+	t.Equal(sent.Len(), 1)
+	t.Equal(sent.Get(0), .Some("ping"))
+
+	ws.SimulateMessage(sock, "pong")
+	t.Equal(log.messages.Len(), 1)
+	t.Equal(log.messages.Get(0), .Some("pong"))
+
+	ws.SimulateClose(sock, 1000i32, "bye")
+	t.Equal(log.closedCode, 1000i32)
+	t.Equal(log.closedReason, "bye")
+	t.Equal(ws.ActiveSocketCount(), preSockets)
+
+	// Final zero-leak check across all reactive & web counters
+	t.Equal(reactivity.ActiveEffectCount(), preEffects)
+	t.Equal(reactivity.ActiveScopeCount(), preScopes)
+	t.Equal(dom.ActiveListenerCount(), preListeners)
+	t.Equal(ws.ActiveSocketCount(), preSockets)
+}

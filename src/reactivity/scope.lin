@@ -16,6 +16,7 @@ fun NewScopeNode(parent: ?^ScopeNode, counted: Bool) -> ^ScopeNode {
 		children: List.New()
 		effects: List.New()
 		cleanups: List.New()
+		contexts: Map.New()
 	}
 	if counted {
 		rt.activeScopes += 1
@@ -26,6 +27,19 @@ fun NewScopeNode(parent: ?^ScopeNode, counted: Bool) -> ^ScopeNode {
 		}
 	}
 	node
+}
+
+fun NewEffectInnerScope(parent: ?^ScopeNode) -> ^ScopeNode {
+	box ScopeNode{
+		id: NextId()
+		disposed: false
+		counted: false
+		parent: parent
+		children: List.New()
+		effects: List.New()
+		cleanups: List.New()
+		contexts: Map.New()
+	}
 }
 
 fun RunScopeCleanupsAndChildren(node: ^ScopeNode) {
@@ -58,6 +72,7 @@ fun RunScopeCleanupsAndChildren(node: ^ScopeNode) {
 		k -= 1
 	}
 	node.cleanups.Clear()
+	node.contexts = Map.New()
 }
 
 fun DisposeScopeNode(node: ^ScopeNode) {

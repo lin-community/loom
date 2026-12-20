@@ -65,7 +65,7 @@ def EffectHandle {
 pub fun Effect(fn: () -> Unit) -> EffectHandle {
 	let rt = GetRuntime()
 	let node = NewGraphNode(.Effect, .Dirty)
-	let inner = NewScopeNode(.None, false)
+	let inner = NewEffectInnerScope(rt.activeScope)
 	node.innerScope = .Some(inner)
 	node.owner = rt.activeScope
 	rt.activeEffects += 1

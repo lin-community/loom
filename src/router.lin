@@ -100,6 +100,7 @@ struct RouterData {
 	mode: RouteMode
 	pathSig: reactivity.Signal[String]
 	hashListener: dom.EventId
+	popStateListener: dom.EventId
 	disposed: Bool
 }
 
@@ -118,6 +119,7 @@ def Router {
 			mode: .Hash
 			pathSig: sig
 			hashListener: dom.EventId.Invalid()
+			popStateListener: dom.EventId.Invalid()
 			disposed: false
 		}
 		let listenerId = window.OnHashChange((newHash: String) => {
@@ -132,8 +134,9 @@ def Router {
 		router
 	}
 
-	/// Creates a History-mode router synchronized with `window.GetPathname()`.
-
+	/// Creates a History-mode router synchronized with `window.GetPathname()`,
+	/// `window.PushState`, `window.ReplaceState`, and `window.OnPopState`.
+	/// If created inside an active `reactivity.Scope`, automatically unsubscribes on scope disposal.
 	pub fun History() -> Router {
 		let initial = NormalizeRoutePath(window.GetPathname())
 		let sig = reactivity.Signal.New(initial)
@@ -141,9 +144,19 @@ def Router {
 			mode: .History
 			pathSig: sig
 			hashListener: dom.EventId.Invalid()
+			popStateListener: dom.EventId.Invalid()
 			disposed: false
 		}
-		Router{ inner: data }
+		let listenerId = window.OnPopState((newPath: String) => {
+			let norm = NormalizeRoutePath(newPath)
+			if data.pathSig.Peek() != norm {
+				data.pathSig.Set(norm)
+			}
+		})
+		data.popStateListener = listenerId
+		let router = Router{ inner: data }
+		reactivity.OnCleanup(() => router.Dispose())
+		router
 	}
 
 	/// Reactively reads the current normalized route path.
@@ -164,8 +177,7 @@ def Router {
 		self.inner.pathSig
 	}
 
-	/// Navigates to `path` and updates browser location + reactive signal.
-
+	/// Navigates to `path` and updates browser location (`PushState` in History mode) + reactive signal.
 	pub fun Navigate(self, path: String) {
 		let norm = NormalizeRoutePath(path)
 		match self.inner.mode {
@@ -173,12 +185,40 @@ def Router {
 				window.SetHash("#" + norm)
 			}
 			.History => {
-				window.SetPathname(norm)
+				window.PushState(norm)
 			}
 		}
 		if self.inner.pathSig.Peek() != norm {
 			self.inner.pathSig.Set(norm)
 		}
+	}
+
+	/// Replaces the current history entry with `path` (`ReplaceState` in History mode) + reactive signal.
+	pub fun Replace(self, path: String) {
+		let norm = NormalizeRoutePath(path)
+		match self.inner.mode {
+			.Hash => {
+				window.SetHash("#" + norm)
+			}
+			.History => {
+				window.ReplaceState(norm)
+			}
+		}
+		if self.inner.pathSig.Peek() != norm {
+			self.inner.pathSig.Set(norm)
+		}
+	}
+
+	/// Navigates backward in browser history (`window.HistoryBack()`).
+	pub fun Back(self) {
+		_ = self
+		window.HistoryBack()
+	}
+
+	/// Navigates forward in browser history (`window.HistoryForward()`).
+	pub fun Forward(self) {
+		_ = self
+		window.HistoryForward()
 	}
 
 	/// Reactively matches `pattern` against the current route path.
@@ -210,13 +250,16 @@ def Router {
 	}
 
 	/// Unregisters any window listeners attached by this router. Idempotent.
-
 	pub fun Dispose(self) {
 		if self.inner.disposed { return }
 		self.inner.disposed = true
 		if self.inner.hashListener.IsValid() {
 			window.OffHashChange(self.inner.hashListener)
 			self.inner.hashListener = dom.EventId.Invalid()
+		}
+		if self.inner.popStateListener.IsValid() {
+			window.OffPopState(self.inner.popStateListener)
+			self.inner.popStateListener = dom.EventId.Invalid()
 		}
 	}
 }

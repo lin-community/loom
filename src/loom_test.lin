@@ -434,3 +434,261 @@ fun TestRenderToStringSsr(t: ^testing.Test) {
 	t.Equal(reactivity.ActiveScopeCount(), baseScopes)
 	t.Equal(dom.ActiveListenerCount(), baseListeners)
 }
+
+@Test
+fun TestSwitchMultiBranchAndZeroLeak(t: ^testing.Test) {
+	ResetEnv()
+	let baseEffects = reactivity.ActiveEffectCount()
+	let baseScopes = reactivity.ActiveScopeCount()
+	let baseListeners = dom.ActiveListenerCount()
+
+	let themeCtx = reactivity.CreateContext("light")
+	let tab = reactivity.Signal.New("home")
+	let sub = reactivity.Signal.New(1)
+	let homeRenders = box IntBox{ val: 0 }
+	let clicks = box IntBox{ val: 0 }
+	let homeBtnRef = box NodeBox{ id: dom.NodeId.Invalid() }
+
+	let root = dom.DocumentBody()
+	let handle = Mount(root, () => {
+		reactivity.Provide(themeCtx, "dark")
+		var branches = List[SwitchBranch].New()
+		branches.Push(MatchBranch(() => tab.Get() == "home" && sub.Get() > 0, () => {
+			homeRenders.val += 1
+			let theme = reactivity.UseContext(themeCtx)
+			Button().Id("home-btn").Ref((n: dom.NodeId) => {
+				homeBtnRef.id = n
+			}).Text("Home (${theme})").OnClick((ev: dom.Event) => {
+				_ = ev
+				clicks.val += 1
+			}).Build()
+		}))
+		branches.Push(MatchBranch(() => tab.Get() == "settings", () => Span().Id("settings-view").Text("Settings").Build()))
+		Div().Id("switch-host").Child(Switch(branches, () => P().Id("fallback-view").Text("404").Build())).Build()
+	})
+
+	let firstHomeBtn = homeBtnRef.id
+	t.Assert(firstHomeBtn.IsValid())
+	t.Equal(homeRenders.val, 1)
+	t.Equal(dom.GetText(firstHomeBtn), "Home (dark)")
+	t.Equal(dom.ActiveListenerCount(), baseListeners + 1)
+
+	// Re-evaluating cond with same winning branch MUST NOT rebuild.
+	sub.Set(2)
+	t.Equal(homeRenders.val, 1)
+
+	dom.DispatchClick(firstHomeBtn)
+	t.Equal(clicks.val, 1)
+
+	// Switch to second branch -> disposes first branch listener.
+	tab.Set("settings")
+	t.Equal(dom.ActiveListenerCount(), baseListeners)
+	t.Equal(dom.QuerySelector("#home-btn"), .None)
+	t.Assert(dom.QuerySelector("#settings-view") != .None)
+
+	// Detached button click must not fire disposed listener.
+	dom.DispatchClick(firstHomeBtn)
+	t.Equal(clicks.val, 1)
+
+	// Switch to fallback branch.
+	tab.Set("unknown")
+	t.Equal(dom.QuerySelector("#settings-view"), .None)
+	t.Assert(dom.QuerySelector("#fallback-view") != .None)
+
+	handle.Unmount()
+	t.Equal(reactivity.ActiveEffectCount(), baseEffects)
+	t.Equal(reactivity.ActiveScopeCount(), baseScopes)
+	t.Equal(dom.ActiveListenerCount(), baseListeners)
+}
+
+@Test
+fun TestPortalMountContextAndZeroLeak(t: ^testing.Test) {
+	ResetEnv()
+	let baseEffects = reactivity.ActiveEffectCount()
+	let baseScopes = reactivity.ActiveScopeCount()
+	let baseListeners = dom.ActiveListenerCount()
+
+	let userCtx = reactivity.CreateContext("guest")
+	let openModal = reactivity.Signal.New(true)
+	let clicks = box IntBox{ val: 0 }
+	let modalBtnRef = box NodeBox{ id: dom.NodeId.Invalid() }
+
+	let body = dom.DocumentBody()
+	let appRoot = dom.CreateElement("div")
+	dom.SetAttr(appRoot, "id", "app-root")
+	let modalRoot = dom.CreateElement("div")
+	dom.SetAttr(modalRoot, "id", "modal-root")
+	dom.AppendChild(body, appRoot)
+	dom.AppendChild(body, modalRoot)
+
+	let handle = Mount(appRoot, () => {
+		reactivity.Provide(userCtx, "alice")
+		Div().Id("inside-app").Child(ShowWhen(() => openModal.Get(), () => { Portal(modalRoot, () => {
+			let user = reactivity.UseContext(userCtx)
+			Div().Id("portal-dialog").ChildEl(Button().Id("portal-close").Ref((n: dom.NodeId) => {
+				modalBtnRef.id = n
+			}).Text("Close ${user}").OnClick((ev: dom.Event) => {
+				_ = ev
+				clicks.val += 1
+			})).Build()
+		}) })).Build()
+	})
+
+	// Portal content is mounted inside modalRoot, NOT appRoot, and received ancestor Context.
+	t.Equal(ElementChildren(modalRoot).Len(), 1)
+	t.Equal(dom.GetText(modalBtnRef.id), "Close alice")
+	t.Equal(dom.ActiveListenerCount(), baseListeners + 1)
+
+	dom.DispatchClick(modalBtnRef.id)
+	t.Equal(clicks.val, 1)
+
+	// Closing Show unmounts Portal from modalRoot and disposes its listeners!
+	let oldPortalBtn = modalBtnRef.id
+	openModal.Set(false)
+	t.Equal(ElementChildren(modalRoot).Len(), 0)
+	t.Equal(dom.QuerySelector("#portal-dialog"), .None)
+	t.Equal(dom.ActiveListenerCount(), baseListeners)
+
+	dom.DispatchClick(oldPortalBtn)
+	t.Equal(clicks.val, 1)
+
+	handle.Unmount()
+	t.Equal(reactivity.ActiveEffectCount(), baseEffects)
+	t.Equal(reactivity.ActiveScopeCount(), baseScopes)
+	t.Equal(dom.ActiveListenerCount(), baseListeners)
+}
+
+struct PendingFetchBox {
+	resolve: ?((String) -> Unit)
+	reject: ?((String) -> Unit)
+}
+
+@Test
+fun TestResourceViewSuspenseAndZeroLeak(t: ^testing.Test) {
+	ResetEnv()
+	let baseEffects = reactivity.ActiveEffectCount()
+	let baseScopes = reactivity.ActiveScopeCount()
+	let baseListeners = dom.ActiveListenerCount()
+
+	let userId = reactivity.Signal.New(1)
+	let pending = box PendingFetchBox{ resolve: .None; reject: .None }
+	let clicks = box IntBox{ val: 0 }
+	let readyBtnRef = box NodeBox{ id: dom.NodeId.Invalid() }
+
+	let root = dom.DocumentBody()
+	let handle = Mount(root, () => {
+		let res = reactivity.CreateResource(() => userId.Get(), (id: I64, resolve: (String) -> Unit, reject: (String) -> Unit) => {
+			_ = id
+			pending.resolve = .Some(resolve)
+			pending.reject = .Some(reject)
+		})
+		Div().Id("res-host").Child(Suspense(res, () => Span().Id("res-loading").Text("Loading...").Build(), (err: String) => P().Id("res-error").Text("Error: ${err}").Build(), (data: String) => { Button().Id("res-ready").Ref((n: dom.NodeId) => {
+			readyBtnRef.id = n
+		}).Text("Data: ${data}").OnClick((ev: dom.Event) => {
+			_ = ev
+			clicks.val += 1
+		}).Build() })).Build()
+	})
+
+	// Initial state: Pending
+	t.Assert(dom.QuerySelector("#res-loading") != .None)
+	t.Equal(dom.QuerySelector("#res-ready"), .None)
+	t.Equal(dom.ActiveListenerCount(), baseListeners)
+
+	// Resolve -> Ready
+	if let .Some(resolve) = pending.resolve {
+		resolve("User#1")
+	}
+	t.Equal(dom.QuerySelector("#res-loading"), .None)
+	t.Equal(dom.GetText(readyBtnRef.id), "Data: User#1")
+	t.Equal(dom.ActiveListenerCount(), baseListeners + 1)
+	dom.DispatchClick(readyBtnRef.id)
+	t.Equal(clicks.val, 1)
+
+	// Trigger refetch via source change -> back to Pending, old Ready listener disposed!
+	let oldReadyBtn = readyBtnRef.id
+	userId.Set(2)
+	t.Assert(dom.QuerySelector("#res-loading") != .None)
+	t.Equal(dom.ActiveListenerCount(), baseListeners)
+	dom.DispatchClick(oldReadyBtn)
+	t.Equal(clicks.val, 1)
+
+	// Reject -> Failed
+	if let .Some(reject) = pending.reject {
+		reject("network timeout")
+	}
+	t.Equal(dom.QuerySelector("#res-loading"), .None)
+	if let .Some(errNode) = dom.QuerySelector("#res-error") {
+		t.Equal(dom.GetText(errNode), "Error: network timeout")
+	} else {
+		t.Assert(false)
+	}
+
+	handle.Unmount()
+	t.Equal(reactivity.ActiveEffectCount(), baseEffects)
+	t.Equal(reactivity.ActiveScopeCount(), baseScopes)
+	t.Equal(dom.ActiveListenerCount(), baseListeners)
+}
+
+struct RouterBox {
+	router: ?Router
+}
+
+@Test
+fun TestHistoryRouterPushReplacePopStateAndZeroLeak(t: ^testing.Test) {
+	ResetEnv()
+	let baseEffects = reactivity.ActiveEffectCount()
+	let baseScopes = reactivity.ActiveScopeCount()
+	let baseListeners = dom.ActiveListenerCount()
+
+	window.ReplaceState("/home")
+	let pathRef = box NodeBox{ id: dom.NodeId.Invalid() }
+	let linkRef = box NodeBox{ id: dom.NodeId.Invalid() }
+	let routerBox = box RouterBox{ router: .None }
+
+	let root = dom.DocumentBody()
+	let handle = Mount(root, () => {
+		let router = CreateHistoryRouter()
+		routerBox.router = .Some(router)
+		Div().ChildEl(Span().Id("hist-path").Ref((n: dom.NodeId) => {
+			pathRef.id = n
+		}).DynText(() => router.Path())).ChildEl(Link(router, "/users/7", "User 7").Id("hist-link").Ref((n: dom.NodeId) => {
+			linkRef.id = n
+		}).DynClass("active", () => router.IsActive("/users/:id"))).Build()
+	})
+
+	t.Equal(window.ActivePopStateListenerCount(), 1)
+	t.Equal(dom.GetText(pathRef.id), "/home")
+	t.Assert(!dom.HasClass(linkRef.id, "active"))
+
+	// Navigate via Link click -> PushState("/users/7")
+	dom.DispatchClick(linkRef.id)
+	t.Equal(dom.GetText(pathRef.id), "/users/7")
+	t.Equal(window.GetPathname(), "/users/7")
+	t.Assert(dom.HasClass(linkRef.id, "active"))
+
+	// ReplaceState & Back/Forward & DispatchPopState
+	if let .Some(r) = routerBox.router {
+		t.Equal(r.Param("/users/:id", "id"), .Some("7"))
+		r.Replace("/users/9")
+		t.Equal(dom.GetText(pathRef.id), "/users/9")
+		t.Equal(window.GetPathname(), "/users/9")
+
+		r.Back()
+		t.Equal(dom.GetText(pathRef.id), "/home")
+
+		r.Forward()
+		t.Equal(dom.GetText(pathRef.id), "/users/9")
+	} else {
+		t.Assert(false)
+	}
+
+	window.DispatchPopState("/settings")
+	t.Equal(dom.GetText(pathRef.id), "/settings")
+
+	handle.Unmount()
+	t.Equal(window.ActivePopStateListenerCount(), 0)
+	t.Equal(reactivity.ActiveEffectCount(), baseEffects)
+	t.Equal(reactivity.ActiveScopeCount(), baseScopes)
+	t.Equal(dom.ActiveListenerCount(), baseListeners)
+}

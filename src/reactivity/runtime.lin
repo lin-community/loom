@@ -43,6 +43,7 @@ struct ScopeNode {
 	children: List[^ScopeNode]
 	effects: List[^GraphNode]
 	cleanups: List[^CleanupEntry]
+	contexts: Map[I64, dyn Any]
 }
 
 struct Runtime {

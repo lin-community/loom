@@ -1,0 +1,71 @@
+//! Scope-tree-based dependency injection (`Context[T]` / `Provide` / `UseContext`).
+//! Values are stored on the active `ScopeNode` and resolved by walking the
+//! `parent: ?^ScopeNode` chain upward, automatically freeing on `Scope` disposal
+//! with zero global leaks.
+
+struct ContextBox[T] {
+	value: T
+}
+
+/// A typed context key with a fallback default value.
+pub struct Context[T] {
+	id: I64
+	defaultValue: T
+}
+
+/// Creates a new `Context[T]` with the given `defaultValue`.
+pub fun CreateContext[T](defaultValue: T) -> Context[T] {
+	Context{ id: NextId(); defaultValue: defaultValue }
+}
+
+/// Provides `value` for `ctx` in the currently active `Scope` (or `Effect`).
+/// Descendant scopes and effects inherit this value and may override it locally.
+pub fun Provide[T](ctx: Context[T], value: T) {
+	let rt = GetRuntime()
+	if let .Some(scope) = rt.activeScope {
+		if !scope.disposed {
+			scope.contexts.Set(ctx.id, box ContextBox[T]{ value: value })
+		}
+	}
+}
+
+/// Reads the nearest provided value for `ctx` by walking up the active `Scope`
+/// parent chain. Returns `ctx.defaultValue` if no ancestor provided a value.
+pub fun UseContext[T](ctx: Context[T]) -> T {
+	let rt = GetRuntime()
+	var cur = rt.activeScope
+	for true {
+		match cur {
+			.None => {
+				return ctx.defaultValue
+			}
+			.Some(scope) => {
+				if let .Some(raw) = scope.contexts.Get(ctx.id) {
+					if let .Some(boxed) = raw.Downcast[ContextBox[T]]() {
+						return boxed.value
+					}
+				}
+				cur = scope.parent
+			}
+		}
+	}
+	ctx.defaultValue
+}
+
+/// Returns `true` if any active or ancestor `Scope` has provided a value for `ctx`.
+pub fun HasContext[T](ctx: Context[T]) -> Bool {
+	let rt = GetRuntime()
+	var cur = rt.activeScope
+	for true {
+		match cur {
+			.None => {
+				return false
+			}
+			.Some(scope) => {
+				if scope.contexts.Has(ctx.id) { return true }
+				cur = scope.parent
+			}
+		}
+	}
+	false
+}

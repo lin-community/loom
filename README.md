@@ -12,13 +12,17 @@ Zero-VDOM fine-grained reactive web UI framework for [Lin](https://github.com/li
 
 ### Features
 
-- **Signals Reactivity (`loom.reactivity`)**: Platform-independent, reflection-free `Signal[T]`, lazy glitch-free `Computed[T]` (diamond-safe), `Effect` / `Watch`, nested `Batch`, `Untrack`, hierarchical `Scope` / `OnCleanup`, and cycle guards.
+- **Signals Reactivity (`loom.reactivity`)**: Platform-independent, reflection-free `Signal[T]`, lazy glitch-free `Computed[T]` (diamond-safe), `Effect` / `Watch`, nested `Batch`, `Untrack`, hierarchical `Scope` / `OnCleanup`, `Context[T]` (`Provide` / `UseContext`), async `Resource[T]` (`CreateResource` / `CreateManualResource` with race protection), and cycle guards.
 - **Zero-VDOM Vapor Renderer (`loom`)**: Compiles directly to real DOM node operations (`web.dom`) with fine-grained reactive bindings (`DynText`, `DynAttr`, `DynClass`, `DynStyle`, `DynValue`, `DynChecked`, `DynDisabled`), automatic event listener cleanup on `Scope` disposal, and two-way bindings (`ModelValue` / `ModelChecked`).
-- **Control Flow**:
+- **Control Flow & Portals**:
   - `Show(cond, render, fallback)` / `ShowWhen(cond, render)` with Comment anchors and automatic branch `Scope` teardown.
+  - `Switch(branches, fallback)` / `MatchBranch(cond, render)` multi-branch conditional with zero-leak `Scope` switching.
   - `For(items, keyFn, render)` / `ForReactive(items, keyFn, render)` with true keyed list reconciliation (LIS minimal DOM moves, full `NodeId` & `Scope` reuse for retained keys).
-- **Lightweight Router**: `CreateHashRouter()` / `CreateHistoryRouter()`, reactive `Path()` / `IsActive()` / `Match()` / `Param()`, `:param` and `*` matching, and `Link()`.
+  - `Portal(target, render)` for mounting modals/overlays into arbitrary target DOM nodes while preserving ancestor `Scope` ownership and `Context`.
+  - `ResourceView` / `Suspense` for declarative `Pending` / `Failed` / `Ready` async rendering.
+- **Lightweight Router**: `CreateHashRouter()` / `CreateHistoryRouter()` (backed by `PushState` / `ReplaceState` / `HistoryBack` / `HistoryForward` / `OnPopState`), reactive `Path()` / `IsActive()` / `Match()` / `Param()`, `:param` and `*` matching, and `Link()`.
 - **Unified Browser & SSR Entry**: `Mount(container, render)` for live apps (`--target js-web`) and `RenderToString(render)` for zero-leak headless SSR & testing.
+- **Zero-Dependency Dev Server**: `scripts/dev-server.mjs` provides static serving, SPA History fallback, `.lin` file watching (`lin build --target js-web`), and SSE Live Reload (`/__loom_reload`).
 
 ### Dependencies
 
@@ -31,6 +35,9 @@ lin fmt --check
 lin check --deny-warnings
 lin test --no-cache
 lin build --target js-web -o .lin/loom.mjs
+
+# Start the zero-dependency dev server with SSE live reload
+node scripts/dev-server.mjs --root examples/todomvc --entry examples/todomvc --out dist/todomvc.mjs --port 5173
 ```
 
 ### TodoMVC Example
@@ -43,13 +50,17 @@ See [`examples/todomvc`](examples/todomvc/) for a complete TodoMVC + statistics 
 
 ### 核心特性
 
-- **Signals 响应式内核（`loom.reactivity`）**：平台无关、零反射的 `Signal[T]`、懒求值且菱形依赖 glitch-free 的 `Computed[T]`、`Effect` / `Watch`、嵌套 `Batch`、`Untrack`、树形 `Scope` / `OnCleanup` 自动清理与循环依赖防护。
+- **Signals 响应式内核（`loom.reactivity`）**：平台无关、零反射的 `Signal[T]`、懒求值且菱形依赖 glitch-free 的 `Computed[T]`、`Effect` / `Watch`、嵌套 `Batch`、`Untrack`、树形 `Scope` / `OnCleanup`、`Context[T]`（`Provide` / `UseContext`）、带竞态保护的异步 `Resource[T]`（`CreateResource` / `CreateManualResource`）与循环依赖防护。
 - **零 VDOM Vapor 细粒度渲染器（`loom`）**：直接操作底层 `web.dom` 句柄，支持类型安全 HTML 标签 DSL（`Div`/`Span`/`Button`/`Input`/`Ul`/`Li`/`Label`/`A`/`Header`/`Section`/`Footer`/`P`/`H1` 等）、细粒度响应式属性/文本/Class/Style、事件绑定自动反注册与双向绑定（`ModelValue` / `ModelChecked`）。
-- **细粒度控制流**：
+- **细粒度控制流与 Portal**：
   - `Show` / `ShowWhen`：基于 Comment 锚点精确挂载/卸载，切换分支时自动销毁旧子树 `Scope`（零 `Effect` 与事件监听器泄漏）。
+  - `Switch` / `MatchBranch`：多分支条件切换与 `fallback`，自动清理旧分支 `Scope`。
   - `For` / `ForReactive`：基于 LIS 的真正 Keyed 列表协调，新增、删除、重排、过滤时最小化 DOM 移动，并复用已有项的 `NodeId` 与 `Scope`。
-- **轻量路由**：支持 Hash（`#/path`）与 History（`/path`）模式、`:param` 参数匹配、响应式当前路径与 `Link` 组件。
+  - `Portal(target, render)`：将子树挂载到任意目标 DOM 节点（如 `DocumentBody()` 或 `#modal-root`），同时保留当前 `Scope` 所有权与 `Context` 穿透，卸载时零泄漏清除。
+  - `ResourceView` / `Suspense`：配合 `Resource[T]` 声明式渲染 `Pending` / `Failed` / `Ready` 状态。
+- **轻量路由**：支持 Hash（`#/path`）与完整 History（`PushState`/`ReplaceState`/`HistoryBack`/`HistoryForward`/`OnPopState`）模式、`:param` 参数匹配、响应式当前路径与 `Link` 组件。
 - **双端统一入口**：`Mount`（浏览器挂载与无头测试）与 `RenderToString`（零泄漏 SSR HTML 序列化）。
+- **零依赖开发服务器**：`scripts/dev-server.mjs` 提供原生 Node HTTP 静态服务、SPA History 回退、`.lin` 变更监听自动 `lin build --target js-web` 与 SSE Live Reload（`/__loom_reload`）。
 
 ### 依赖说明
 
@@ -62,6 +73,9 @@ lin fmt --check
 lin check --deny-warnings
 lin test --no-cache
 lin build --target js-web -o .lin/loom.mjs
+
+# 启动零依赖开发服务器（支持 SSE 自动刷新）
+node scripts/dev-server.mjs --root examples/todomvc --entry examples/todomvc --out dist/todomvc.mjs --port 5173
 ```
 
 ### TodoMVC 综合示例
