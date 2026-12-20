@@ -46,3 +46,6 @@ jobs:
 
       - name: Run tests
         run: lin test
+
+      - name: Build js-web target
+        run: lin build --target js-web -o .lin/loom.mjs

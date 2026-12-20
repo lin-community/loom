@@ -46,16 +46,18 @@ node ../scripts/dev-server.mjs --root . --entry . --out dist/my_app.mjs --port 5
 
 | Syntax | Compiled Lin Vapor Code |
 | --- | --- |
-| `<script>` / `<script setup name="App">` | Module imports/structs + `pub fun App() -> loom.View` |
+| `<script>` / `<script setup name="Card" props="title: String">` | Module imports/structs + typed component `pub fun Card(title: String, ...) -> loom.View` |
+| `<slot />` + `<Card title="Hi"><p>Body</p></Card>` | Auto `children: List[loom.View]` param + `loom.Fragment(children)` + child component call |
 | `{{ expr }}` | `.DynText(() => "${expr}")` |
 | `:attr="expr"` | `.DynAttrStr("attr", () => "${expr}")` |
 | `:class-active="cond"` | `.DynClass("active", () => cond)` |
 | `:style-color="expr"` | `.DynStyle("color", () => expr)` |
 | `@click="fn"` / `@submit.prevent="fn"` | `.OnClick(...)` / `.OnWithOptions("submit", true, false, ...)` |
 | `v-model="sig"` | `.ModelValue(sig)` (or `.ModelChecked(sig)` on checkbox) |
-| `v-if="cond"` + `v-else` | `loom.Show(() => cond, () => ..., () => ...)` |
+| `v-show="cond"` | `.DynStyle("display", () => if cond { "" } else { "none" })` (preserves DOM identity) |
+| `v-if` / `v-else-if` / `v-else` | `loom.Show` / `loom.Switch` (auto `Scope` cleanup) |
 | `v-for="(item: T) in list" :key="item.id"` | `loom.For(() => list, (item: T) => "${item.id}", ...)` |
-| `<style scoped>` | `loom.InjectScopedStyle("...", "...")` |
+| `<style scoped>` | True `[data-v-<hash>]` selector rewriting + `data-v-<hash>` element attribute + `loom.InjectScopedStyle` |
 
 ### Development & Verification
 
@@ -91,7 +93,7 @@ See [`examples/todomvc`](examples/todomvc/) for a complete TodoMVC + statistics 
 - **轻量路由**：支持 Hash（`#/path`）与完整 History（`PushState`/`ReplaceState`/`HistoryBack`/`HistoryForward`/`OnPopState`）模式、`FullPath`/`Query`/`QueryParams`、`:param` 参数匹配、`BeforeEach` 导航守卫（放行/取消/重定向，随 Scope 自动注销）与 `Link` 组件。
 - **双端挂载、SSR 与水合入口**：`Mount`（浏览器挂载与无头测试）、`RenderToString`（零泄漏 SSR HTML 序列化）与 `Hydrate`（零重建客户端水合，原地复用预渲染 DOM 节点）。
 - **零依赖 `.loom` SFC 编译器、开发服务器与脚手架**：
-  - `scripts/loomc.mjs`：将类 Vue 3 Vapor 单文件组件 `.loom`（`<script>`、`<script setup>`、`<template>`、`<style scoped>`）直接编译为零 VDOM `.lin` 源码，支持 `{{ expr }}`、`:attr`、`:class-xxx`、`:style-prop`、`@event[.prevent][.stop]`、`v-model`、`v-if`/`v-else`、`v-for`+`:key`。
+  - `scripts/loomc.mjs`：将类 Vue 3 Vapor 单文件组件 `.loom`（`<script>`、`<script setup name="..." props="...">`、`<template>`、`<style scoped>`）直接编译为零 VDOM `.lin` 源码，支持真正 `[data-v-<hash>]` 样式隔离、PascalCase 子组件标签与 `<slot />` 插槽、`{{ expr }}`、`:attr`、`:class-xxx`、`:style-prop`、`@event[.prevent][.stop]`、`v-model`、`v-show`、`v-if`/`v-else-if`/`v-else`、`v-for`+`:key`。
   - `scripts/dev-server.mjs`：原生 Node HTTP 静态服务、SPA History 回退、`.loom`/`.lin` 变更监听自动 `loomc` + `lin build --target js-web` 与 SSE Live Reload（`/__loom_reload`）。
   - `scripts/create-loom-app.mjs`：基于 `templates/starter/` 一键生成新项目脚手架并预编译 `.loom`。
 

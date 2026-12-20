@@ -157,37 +157,69 @@ export function startDevServer(options = {}) {
 		});
 	}
 
+	function handleWatchEvent(relPath) {
+		if (!relPath) return;
+		const normalized = String(relPath).replace(/\\/g, '/');
+		if (normalized.includes('.lin/') || normalized.includes('node_modules/') || normalized.includes('dist/') || normalized.includes('.git/')) {
+			return;
+		}
+		if (
+			normalized.endsWith('.loom') ||
+			normalized.endsWith('.lin') ||
+			normalized.endsWith('.html') ||
+			normalized.endsWith('.css')
+		) {
+			clearTimeout(debounceTimer);
+			debounceTimer = setTimeout(() => {
+				if (normalized.endsWith('.loom')) {
+					if (compileSfcFiles(normalized)) {
+						triggerBuild(normalized);
+					}
+				} else if (normalized.endsWith('.lin')) {
+					triggerBuild(normalized);
+				} else {
+					broadcast('reload', { reason: normalized, ts: Date.now() });
+				}
+			}, 120);
+		}
+	}
+
+	function watchDirFallback(baseDir) {
+		const queue = [baseDir];
+		while (queue.length > 0) {
+			const cur = queue.shift();
+			try {
+				const w = fs.watch(cur, (_eventType, filename) => {
+					if (!filename) return;
+					const rel = path.relative(baseDir, path.join(cur, String(filename)));
+					handleWatchEvent(rel);
+				});
+				watchers.push(w);
+			} catch {
+				// Ignore unreadable subdirectories in fallback mode.
+			}
+			try {
+				for (const ent of fs.readdirSync(cur, { withFileTypes: true })) {
+					if (!ent.isDirectory()) continue;
+					if (ent.name === '.lin' || ent.name === 'node_modules' || ent.name === 'dist' || ent.name === '.git') {
+						continue;
+					}
+					queue.push(path.join(cur, ent.name));
+				}
+			} catch {
+				// Ignore unreadable directories.
+			}
+		}
+	}
+
 	function watchDir(dir) {
 		try {
 			const watcher = fs.watch(dir, { recursive: true }, (_eventType, filename) => {
-				if (!filename) return;
-				const normalized = String(filename).replace(/\\/g, '/');
-				if (normalized.includes('.lin/') || normalized.includes('node_modules/') || normalized.includes('dist/')) {
-					return;
-				}
-				if (
-					normalized.endsWith('.loom') ||
-					normalized.endsWith('.lin') ||
-					normalized.endsWith('.html') ||
-					normalized.endsWith('.css')
-				) {
-					clearTimeout(debounceTimer);
-					debounceTimer = setTimeout(() => {
-						if (normalized.endsWith('.loom')) {
-							if (compileSfcFiles(normalized)) {
-								triggerBuild(normalized);
-							}
-						} else if (normalized.endsWith('.lin')) {
-							triggerBuild(normalized);
-						} else {
-							broadcast('reload', { reason: normalized, ts: Date.now() });
-						}
-					}, 120);
-				}
+				handleWatchEvent(filename);
 			});
 			watchers.push(watcher);
-		} catch (err) {
-			console.warn(`[loom-dev] watch unavailable for ${dir}: ${err.message}`);
+		} catch {
+			watchDirFallback(dir);
 		}
 	}
 

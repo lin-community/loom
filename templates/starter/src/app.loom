@@ -48,9 +48,9 @@ let clearAll = () => {
 			<h1>Loom Starter</h1>
 			<p id="note-count" :class-empty="notes.Get().Len() == 0">Total notes: {{ notes.Get().Len() }}</p>
 		</header>
-		<form class="starter-form" @submit.prevent="addNote">
+		<form id="note-form" class="starter-form" @submit.prevent="addNote">
 			<input id="note-input" type="text" placeholder="Add a note..." v-model="draft" />
-			<button id="add-btn" type="submit" @click="addNote">Add</button>
+			<button id="add-btn" type="submit">Add</button>
 			<button id="clear-btn" type="button" @click="clearAll">Clear</button>
 		</form>
 		<p id="empty-hint" v-if="notes.Get().Len() == 0">No notes yet. Add one above!</p>

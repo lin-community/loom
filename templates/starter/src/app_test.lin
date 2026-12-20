@@ -27,12 +27,12 @@ fun TestStarterAppSfcLifecycle(t: ^testing.Test) {
 	let handle = loom.Mount(dom.DocumentBody(), App)
 	t.Equal(loom.ActiveStyleCount(), 1)
 
+	let form = dom.QuerySelector("#note-form")
 	let input = dom.QuerySelector("#note-input")
-	let addBtn = dom.QuerySelector("#add-btn")
 	let clearBtn = dom.QuerySelector("#clear-btn")
 	let countEl = dom.QuerySelector("#note-count")
+	t.Assert(form != .None)
 	t.Assert(input != .None)
-	t.Assert(addBtn != .None)
 	t.Assert(clearBtn != .None)
 	t.Assert(countEl != .None)
 
@@ -43,8 +43,8 @@ fun TestStarterAppSfcLifecycle(t: ^testing.Test) {
 	if let .Some(inp) = input {
 		dom.DispatchInput(inp, "Build with SFC")
 	}
-	if let .Some(btn) = addBtn {
-		dom.DispatchClick(btn)
+	if let .Some(f) = form {
+		dom.DispatchSubmit(f)
 	}
 	if let .Some(c) = countEl {
 		t.Equal(dom.GetText(c), "Total notes: 2")

@@ -2,6 +2,13 @@
 // Zero-dependency `.loom` Single-File Component (SFC) compiler for Loom.
 // Compiles Vue 3 Vapor-style `<script>`, `<script setup>`, `<template>`, and `<style scoped>`
 // blocks into idiomatic, zero-VDOM `.lin` source files.
+//
+// Features:
+// - `<script>` + `<script setup [name="..."] [props="..."]>`
+// - True `[data-v-<hash>]` scoped CSS isolation
+// - PascalCase child components, typed props, and `<slot />`
+// - `{{ expr }}`, `:attr`, `:class-xxx`, `:style-prop`, `@event[.prevent][.stop]`
+// - `v-model`, `v-show`, `v-if` / `v-else-if` / `v-else`, `v-for` + `:key`
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -46,6 +53,16 @@ function toPascalCase(str) {
 		.join('') || 'App';
 }
 
+function computeScopeHash(seed) {
+	// Deterministic FNV-1a 32-bit hash -> 8 lowercase hex chars
+	let h = 0x811c9dc5;
+	for (let i = 0; i < seed.length; i += 1) {
+		h ^= seed.charCodeAt(i);
+		h = Math.imul(h, 0x01000193) >>> 0;
+	}
+	return h.toString(16).padStart(8, '0');
+}
+
 function escapeLinString(str) {
 	return str
 		.replace(/\\/g, '\\\\')
@@ -56,6 +73,209 @@ function escapeLinString(str) {
 		.replace(/\$/g, '\\$');
 }
 
+function splitTopLevel(str, sepChar) {
+	const parts = [];
+	let depthParen = 0;
+	let depthBracket = 0;
+	let inQuote = null;
+	let start = 0;
+	for (let i = 0; i < str.length; i += 1) {
+		const ch = str[i];
+		if (inQuote) {
+			if (ch === '\\') {
+				i += 1;
+			} else if (ch === inQuote) {
+				inQuote = null;
+			}
+			continue;
+		}
+		if (ch === '"' || ch === "'") {
+			inQuote = ch;
+		} else if (ch === '(') {
+			depthParen += 1;
+		} else if (ch === ')') {
+			depthParen -= 1;
+		} else if (ch === '[') {
+			depthBracket += 1;
+		} else if (ch === ']') {
+			depthBracket -= 1;
+		} else if (ch === sepChar && depthParen === 0 && depthBracket === 0) {
+			parts.push(str.slice(start, i));
+			start = i + 1;
+		}
+	}
+	parts.push(str.slice(start));
+	return parts;
+}
+
+function scopeSingleSelector(rawSelector, scopeAttr) {
+	const sel = rawSelector.trim();
+	if (!sel || sel === ':root' || sel === 'from' || sel === 'to' || /^\d+%$/.test(sel)) {
+		return sel;
+	}
+	// Find the start of the rightmost compound selector (after the last top-level combinator).
+	let depthParen = 0;
+	let depthBracket = 0;
+	let inQuote = null;
+	let lastCombinatorEnd = 0;
+	for (let i = 0; i < sel.length; i += 1) {
+		const ch = sel[i];
+		if (inQuote) {
+			if (ch === '\\') {
+				i += 1;
+			} else if (ch === inQuote) {
+				inQuote = null;
+			}
+			continue;
+		}
+		if (ch === '"' || ch === "'") {
+			inQuote = ch;
+		} else if (ch === '(') {
+			depthParen += 1;
+		} else if (ch === ')') {
+			depthParen -= 1;
+		} else if (ch === '[') {
+			depthBracket += 1;
+		} else if (ch === ']') {
+			depthBracket -= 1;
+		} else if (depthParen === 0 && depthBracket === 0 && (ch === ' ' || ch === '\t' || ch === '>' || ch === '+' || ch === '~')) {
+			lastCombinatorEnd = i + 1;
+		}
+	}
+
+	const prefix = sel.slice(0, lastCombinatorEnd);
+	const tail = sel.slice(lastCombinatorEnd);
+	if (!tail) return sel;
+
+	// Insert `[data-v-xxxx]` before the first top-level `:` (pseudo-class / pseudo-element) in `tail`.
+	depthParen = 0;
+	depthBracket = 0;
+	inQuote = null;
+	let pseudoIdx = -1;
+	for (let i = 0; i < tail.length; i += 1) {
+		const ch = tail[i];
+		if (inQuote) {
+			if (ch === '\\') {
+				i += 1;
+			} else if (ch === inQuote) {
+				inQuote = null;
+			}
+			continue;
+		}
+		if (ch === '"' || ch === "'") {
+			inQuote = ch;
+		} else if (ch === '(') {
+			depthParen += 1;
+		} else if (ch === ')') {
+			depthParen -= 1;
+		} else if (ch === '[') {
+			depthBracket += 1;
+		} else if (ch === ']') {
+			depthBracket -= 1;
+		} else if (ch === ':' && depthParen === 0 && depthBracket === 0) {
+			pseudoIdx = i;
+			break;
+		}
+	}
+
+	if (pseudoIdx === -1) {
+		return `${prefix}${tail}[${scopeAttr}]`;
+	}
+	return `${prefix}${tail.slice(0, pseudoIdx)}[${scopeAttr}]${tail.slice(pseudoIdx)}`;
+}
+
+export function scopeCss(css, scopeAttr) {
+	// Strip block comments cleanly before parsing rules.
+	const cleaned = css.replace(/\/\*[\s\S]*?\*\//g, '');
+	let out = '';
+	let i = 0;
+	const n = cleaned.length;
+
+	while (i < n) {
+		while (i < n && /\s/.test(cleaned[i])) {
+			out += cleaned[i];
+			i += 1;
+		}
+		if (i >= n) break;
+
+		// Read prelude up to '{' or ';'
+		const start = i;
+		let inQuote = null;
+		while (i < n) {
+			const ch = cleaned[i];
+			if (inQuote) {
+				if (ch === '\\') {
+					i += 2;
+					continue;
+				}
+				if (ch === inQuote) inQuote = null;
+			} else if (ch === '"' || ch === "'") {
+				inQuote = ch;
+			} else if (ch === '{' || ch === ';') {
+				break;
+			}
+			i += 1;
+		}
+
+		const prelude = cleaned.slice(start, i).trim();
+		if (i >= n) {
+			out += prelude;
+			break;
+		}
+		if (cleaned[i] === ';') {
+			out += `${prelude};`;
+			i += 1;
+			continue;
+		}
+
+		// Find matching '}' for '{'
+		i += 1; // skip '{'
+		const bodyStart = i;
+		let depth = 1;
+		inQuote = null;
+		while (i < n && depth > 0) {
+			const ch = cleaned[i];
+			if (inQuote) {
+				if (ch === '\\') {
+					i += 2;
+					continue;
+				}
+				if (ch === inQuote) inQuote = null;
+			} else if (ch === '"' || ch === "'") {
+				inQuote = ch;
+			} else if (ch === '{') {
+				depth += 1;
+			} else if (ch === '}') {
+				depth -= 1;
+			}
+			i += 1;
+		}
+		const body = cleaned.slice(bodyStart, i - 1);
+
+		const lowerPrelude = prelude.toLowerCase();
+		if (
+			lowerPrelude.startsWith('@media') ||
+			lowerPrelude.startsWith('@supports') ||
+			lowerPrelude.startsWith('@layer') ||
+			lowerPrelude.startsWith('@container') ||
+			lowerPrelude.startsWith('@document')
+		) {
+			out += `${prelude} {${scopeCss(body, scopeAttr)}}`;
+		} else if (lowerPrelude.startsWith('@')) {
+			// @keyframes, @font-face, etc. — preserve untouched
+			out += `${prelude} {${body}}`;
+		} else {
+			const scopedSelectors = splitTopLevel(prelude, ',')
+				.map((s) => scopeSingleSelector(s, scopeAttr))
+				.filter(Boolean)
+				.join(', ');
+			out += `${scopedSelectors} {${body}}`;
+		}
+	}
+
+	return out.trim();
+}
+
 function parseTagAttrs(raw) {
 	const attrs = [];
 	let i = 0;
@@ -63,7 +283,7 @@ function parseTagAttrs(raw) {
 	while (i < n) {
 		while (i < n && /\s/.test(raw[i])) i += 1;
 		if (i >= n) break;
-		let nameStart = i;
+		const nameStart = i;
 		while (i < n && !/[\s=/>]/.test(raw[i])) i += 1;
 		const name = raw.slice(nameStart, i);
 		if (!name) {
@@ -99,7 +319,6 @@ function extractBlocks(source) {
 	const styles = [];
 	let template = '';
 
-	// Extract <template>...</template> using outermost tags so nested tags work.
 	const tplOpen = /<template(?:\s[^>]*)?>/i.exec(source);
 	if (tplOpen) {
 		const tplCloseIdx = source.toLowerCase().lastIndexOf('</template>');
@@ -202,10 +421,10 @@ function parseTemplateAst(html) {
 				i = closeEnd + 1;
 				continue;
 			}
-			// Opening tag
 			let j = i + 1;
-			while (j < n && /[A-Za-z0-9_-]/.test(html[j])) j += 1;
-			const tag = html.slice(i + 1, j).toLowerCase();
+			while (j < n && /[A-Za-z0-9_.-]/.test(html[j])) j += 1;
+			const rawTag = html.slice(i + 1, j);
+			const tag = rawTag.toLowerCase();
 			if (!tag) {
 				i += 1;
 				continue;
@@ -232,6 +451,7 @@ function parseTemplateAst(html) {
 			}
 			const elNode = {
 				type: 'element',
+				rawTag,
 				tag,
 				attrs: parseTagAttrs(attrRaw),
 				children: [],
@@ -243,7 +463,6 @@ function parseTemplateAst(html) {
 			i = k + 1;
 			continue;
 		}
-		// Text node
 		const nextTag = html.indexOf('<', i);
 		const textEnd = nextTag === -1 ? n : nextTag;
 		const text = html.slice(i, textEnd);
@@ -256,8 +475,23 @@ function parseTemplateAst(html) {
 	return root.children;
 }
 
+function isComponentTag(node) {
+	return node.type === 'element' && /^[A-Z]/.test(node.rawTag || '');
+}
+
+function isSlotTag(node) {
+	return node.type === 'element' && node.tag === 'slot';
+}
+
+function astContainsSlot(nodes) {
+	for (const node of nodes) {
+		if (isSlotTag(node)) return true;
+		if (node.children && astContainsSlot(node.children)) return true;
+	}
+	return false;
+}
+
 function splitInterpolations(text) {
-	// Collapse leading/trailing newlines and indentation whitespace cleanly.
 	const normalized = text.replace(/\r?\n\s*/g, ' ').trim();
 	if (!normalized) return [];
 	const parts = [];
@@ -298,18 +532,147 @@ function compileEventHandler(rawExpr, allScriptCode, ctx) {
 	return `(ev: dom.Event) => {\n\t\t_ = ev\n\t\t${expr}\n\t}`;
 }
 
+function compileSlotToViewExpr(node, allScriptCode, ctx) {
+	if (!node.children || node.children.length === 0) {
+		return 'loom.Fragment(children)';
+	}
+	const fallbackExpr = compileNodesToViewExpr(node.children, allScriptCode, ctx);
+	return `if children.Len() > 0 { loom.Fragment(children) } else { ${fallbackExpr} }`;
+}
+
+function compileComponentCallExpr(node, allScriptCode, ctx) {
+	const args = [];
+	for (const attr of node.attrs) {
+		const { name, value } = attr;
+		if (
+			name === 'v-if' ||
+			name === 'v-else-if' ||
+			name === 'v-else' ||
+			name === 'v-for' ||
+			name === ':key' ||
+			name === 'v-show'
+		) {
+			continue;
+		}
+		if (name.startsWith(':')) {
+			args.push(value.trim());
+		} else {
+			args.push(`"${escapeLinString(value)}"`);
+		}
+	}
+
+	if (node.children && node.children.length > 0) {
+		const childViews = collectChildViewExprs(node.children, allScriptCode, ctx);
+		const slotLines = ['{', '\tvar __slot = List[loom.View].New()'];
+		for (const cv of childViews) {
+			slotLines.push(`\t__slot.Push(${cv})`);
+		}
+		slotLines.push('\t__slot');
+		slotLines.push('}');
+		args.push(slotLines.join('\n'));
+	}
+
+	return `${node.rawTag}(${args.join(', ')})`;
+}
+
+function compileSingleNodeToViewExpr(node, allScriptCode, ctx) {
+	if (isSlotTag(node)) {
+		return compileSlotToViewExpr(node, allScriptCode, ctx);
+	}
+	if (isComponentTag(node)) {
+		return compileComponentCallExpr(node, allScriptCode, ctx);
+	}
+	return `${compileElementToElExpr(node, allScriptCode, ctx, true)}.Build()`;
+}
+
+function collectConditionalChain(nodes, startIdx) {
+	const first = nodes[startIdx];
+	const firstCond = first.attrs.find((a) => a.name === 'v-if').value.trim();
+	const branches = [{ cond: firstCond, node: first }];
+	let fallbackNode = null;
+	let idx = startIdx;
+
+	while (idx + 1 < nodes.length && nodes[idx + 1].type === 'element') {
+		const next = nodes[idx + 1];
+		const elseIfAttr = next.attrs.find((a) => a.name === 'v-else-if');
+		if (elseIfAttr) {
+			branches.push({ cond: elseIfAttr.value.trim(), node: next });
+			idx += 1;
+			continue;
+		}
+		const elseAttr = next.attrs.find((a) => a.name === 'v-else');
+		if (elseAttr) {
+			fallbackNode = next;
+			idx += 1;
+		}
+		break;
+	}
+
+	return { branches, fallbackNode, endIdx: idx };
+}
+
+function compileConditionalChain(chain, allScriptCode, ctx) {
+	const { branches, fallbackNode } = chain;
+	if (branches.length === 1) {
+		const thenView = compileSingleNodeToViewExpr(branches[0].node, allScriptCode, ctx);
+		if (fallbackNode) {
+			const elseView = compileSingleNodeToViewExpr(fallbackNode, allScriptCode, ctx);
+			return `loom.Show(() => ${branches[0].cond}, () => ${thenView}, () => ${elseView})`;
+		}
+		return `loom.ShowWhen(() => ${branches[0].cond}, () => ${thenView})`;
+	}
+
+	const lines = ['{', '\tvar __branches = List[loom.SwitchBranch].New()'];
+	for (const br of branches) {
+		const viewExpr = compileSingleNodeToViewExpr(br.node, allScriptCode, ctx);
+		lines.push(`\t__branches.Push(loom.MatchBranch(() => ${br.cond}, () => ${viewExpr}))`);
+	}
+	const fallbackExpr = fallbackNode
+		? compileSingleNodeToViewExpr(fallbackNode, allScriptCode, ctx)
+		: 'loom.Empty()';
+	lines.push(`\tloom.Switch(__branches, () => ${fallbackExpr})`);
+	lines.push('}');
+	return lines.join('\n');
+}
+
+function compileVFor(node, forExpr, allScriptCode, ctx) {
+	const m = /^\s*(?:\(([^)]+)\)|([A-Za-z_][A-Za-z0-9_]*))\s+in\s+([\s\S]+)$/.exec(forExpr);
+	if (!m) {
+		throw new Error(`Invalid v-for expression: "${forExpr}" (expected "item in listExpr")`);
+	}
+	const rawParam = (m[1] || m[2]).trim();
+	const listExpr = m[3].trim();
+	const keyAttr = node.attrs.find((a) => a.name === ':key');
+	const itemName = rawParam.split(':')[0].trim();
+	const keyExpr = keyAttr ? keyAttr.value.trim() : itemName;
+	const itemView = compileSingleNodeToViewExpr(node, allScriptCode, ctx);
+	return `loom.For(() => ${listExpr}, (${rawParam}) => "\${${keyExpr}}", (${rawParam}) => ${itemView})`;
+}
+
 function compileElementToElExpr(node, allScriptCode, ctx, skipDirectives = false) {
 	const base = TAG_HELPERS[node.tag] || `loom.Element("${escapeLinString(node.tag)}")`;
 	const chains = [];
 	const inputTypeAttr = node.attrs.find((a) => a.name === 'type');
 	const isCheckbox = node.tag === 'input' && inputTypeAttr && inputTypeAttr.value.toLowerCase() === 'checkbox';
 
+	if (ctx.scopeAttr) {
+		chains.push(`.Attr("${ctx.scopeAttr}", "")`);
+	}
+
 	for (const attr of node.attrs) {
 		const { name, value, hasValue } = attr;
-		if (skipDirectives && (name === 'v-if' || name === 'v-else' || name === 'v-for' || name === ':key')) {
+		if (
+			name === 'v-if' ||
+			name === 'v-else-if' ||
+			name === 'v-else' ||
+			name === 'v-for' ||
+			name === ':key'
+		) {
+			if (skipDirectives) continue;
 			continue;
 		}
-		if (name === 'v-if' || name === 'v-else' || name === 'v-for' || name === ':key') {
+		if (name === 'v-show') {
+			chains.push(`.DynStyle("display", () => if ${value.trim()} { "" } else { "none" })`);
 			continue;
 		}
 		if (name === 'v-model') {
@@ -370,7 +733,6 @@ function compileElementToElExpr(node, allScriptCode, ctx, skipDirectives = false
 			}
 			continue;
 		}
-		// Static attributes
 		if (name === 'id') {
 			chains.push(`.Id("${escapeLinString(value)}")`);
 		} else if (name === 'class') {
@@ -394,7 +756,6 @@ function compileElementToElExpr(node, allScriptCode, ctx, skipDirectives = false
 		}
 	}
 
-	// Children
 	const kids = node.children;
 	for (let idx = 0; idx < kids.length; idx += 1) {
 		const child = kids[idx];
@@ -410,6 +771,10 @@ function compileElementToElExpr(node, allScriptCode, ctx, skipDirectives = false
 			continue;
 		}
 		if (child.type === 'element') {
+			if (isSlotTag(child)) {
+				chains.push(`.Child(${compileSlotToViewExpr(child, allScriptCode, ctx)})`);
+				continue;
+			}
 			const hasVFor = child.attrs.find((a) => a.name === 'v-for');
 			const hasVIf = child.attrs.find((a) => a.name === 'v-if');
 			if (hasVFor) {
@@ -417,15 +782,13 @@ function compileElementToElExpr(node, allScriptCode, ctx, skipDirectives = false
 				continue;
 			}
 			if (hasVIf) {
-				let elseNode = null;
-				if (idx + 1 < kids.length && kids[idx + 1].type === 'element') {
-					const nextHasElse = kids[idx + 1].attrs.find((a) => a.name === 'v-else');
-					if (nextHasElse) {
-						elseNode = kids[idx + 1];
-						idx += 1;
-					}
-				}
-				chains.push(`.Child(${compileVIf(child, hasVIf.value, elseNode, allScriptCode, ctx)})`);
+				const chain = collectConditionalChain(kids, idx);
+				idx = chain.endIdx;
+				chains.push(`.Child(${compileConditionalChain(chain, allScriptCode, ctx)})`);
+				continue;
+			}
+			if (isComponentTag(child)) {
+				chains.push(`.Child(${compileComponentCallExpr(child, allScriptCode, ctx)})`);
 				continue;
 			}
 			chains.push(`.ChildEl(${compileElementToElExpr(child, allScriptCode, ctx)})`);
@@ -435,30 +798,7 @@ function compileElementToElExpr(node, allScriptCode, ctx, skipDirectives = false
 	return base + chains.join('');
 }
 
-function compileVIf(node, condExpr, elseNode, allScriptCode, ctx) {
-	const thenView = `${compileElementToElExpr(node, allScriptCode, ctx, true)}.Build()`;
-	if (elseNode) {
-		const elseView = `${compileElementToElExpr(elseNode, allScriptCode, ctx, true)}.Build()`;
-		return `loom.Show(() => ${condExpr.trim()}, () => ${thenView}, () => ${elseView})`;
-	}
-	return `loom.ShowWhen(() => ${condExpr.trim()}, () => ${thenView})`;
-}
-
-function compileVFor(node, forExpr, allScriptCode, ctx) {
-	const m = /^\s*(?:\(([^)]+)\)|([A-Za-z_][A-Za-z0-9_]*))\s+in\s+([\s\S]+)$/.exec(forExpr);
-	if (!m) {
-		throw new Error(`Invalid v-for expression: "${forExpr}" (expected "item in listExpr")`);
-	}
-	const rawParam = (m[1] || m[2]).trim();
-	const listExpr = m[3].trim();
-	const keyAttr = node.attrs.find((a) => a.name === ':key');
-	const itemName = rawParam.split(':')[0].trim();
-	const keyExpr = keyAttr ? keyAttr.value.trim() : itemName;
-	const itemView = `${compileElementToElExpr(node, allScriptCode, ctx, true)}.Build()`;
-	return `loom.For(() => ${listExpr}, (${rawParam}) => "\${${keyExpr}}", (${rawParam}) => ${itemView})`;
-}
-
-function compileNodesToViewExpr(nodes, allScriptCode, ctx) {
+function collectChildViewExprs(nodes, allScriptCode, ctx) {
 	const viewExprs = [];
 	for (let idx = 0; idx < nodes.length; idx += 1) {
 		const node = nodes[idx];
@@ -474,25 +814,30 @@ function compileNodesToViewExpr(nodes, allScriptCode, ctx) {
 			continue;
 		}
 		if (node.type === 'element') {
+			if (isSlotTag(node)) {
+				viewExprs.push(compileSlotToViewExpr(node, allScriptCode, ctx));
+				continue;
+			}
 			const hasVFor = node.attrs.find((a) => a.name === 'v-for');
 			const hasVIf = node.attrs.find((a) => a.name === 'v-if');
 			if (hasVFor) {
 				viewExprs.push(compileVFor(node, hasVFor.value, allScriptCode, ctx));
 			} else if (hasVIf) {
-				let elseNode = null;
-				if (idx + 1 < nodes.length && nodes[idx + 1].type === 'element') {
-					if (nodes[idx + 1].attrs.find((a) => a.name === 'v-else')) {
-						elseNode = nodes[idx + 1];
-						idx += 1;
-					}
-				}
-				viewExprs.push(compileVIf(node, hasVIf.value, elseNode, allScriptCode, ctx));
+				const chain = collectConditionalChain(nodes, idx);
+				idx = chain.endIdx;
+				viewExprs.push(compileConditionalChain(chain, allScriptCode, ctx));
+			} else if (isComponentTag(node)) {
+				viewExprs.push(compileComponentCallExpr(node, allScriptCode, ctx));
 			} else {
 				viewExprs.push(`${compileElementToElExpr(node, allScriptCode, ctx)}.Build()`);
 			}
 		}
 	}
+	return viewExprs;
+}
 
+function compileNodesToViewExpr(nodes, allScriptCode, ctx) {
+	const viewExprs = collectChildViewExprs(nodes, allScriptCode, ctx);
 	if (viewExprs.length === 0) {
 		return 'loom.Empty()';
 	}
@@ -523,25 +868,34 @@ export function compileLoomSfc(source, options = {}) {
 		if (sc.attrs.name && typeof sc.attrs.name === 'string') {
 			componentName = sc.attrs.name;
 		}
-		if (sc.attrs.params && typeof sc.attrs.params === 'string') {
-			componentParams = sc.attrs.params;
+		if (sc.attrs.props && typeof sc.attrs.props === 'string') {
+			componentParams = sc.attrs.props.trim();
+		} else if (sc.attrs.params && typeof sc.attrs.params === 'string') {
+			componentParams = sc.attrs.params.trim();
 		}
-		if (sc.attrs.setup) {
+		if (sc.attrs.setup || !hasExplicitSetup) {
 			const { moduleCode, setupCode } = splitModuleAndSetupLines(sc.content);
 			if (moduleCode) moduleBlocks.push(moduleCode);
 			if (setupCode) setupBlocks.push(setupCode);
-		} else if (!hasExplicitSetup) {
-			const { moduleCode, setupCode } = splitModuleAndSetupLines(sc.content);
-			if (moduleCode) moduleBlocks.push(moduleCode);
-			if (setupCode) setupBlocks.push(setupCode);
-		} else {
-			if (sc.content.trim()) moduleBlocks.push(sc.content.trim());
+		} else if (sc.content.trim()) {
+			moduleBlocks.push(sc.content.trim());
 		}
 	}
 
+	const hasScopedStyle = styles.some((st) => Boolean(st.attrs.scoped));
+	const scopeHash = computeScopeHash(`${path.basename(filename)}\0${componentName}`);
+	const scopeAttr = hasScopedStyle ? `data-v-${scopeHash}` : '';
+
 	const allScriptCode = scripts.map((s) => s.content).join('\n');
 	const astNodes = parseTemplateAst(template);
-	const ctx = { usesDom: false };
+	const hasSlot = astContainsSlot(astNodes);
+	if (hasSlot && !/\bchildren\s*:/.test(componentParams)) {
+		componentParams = componentParams
+			? `${componentParams}, children: List[loom.View]`
+			: 'children: List[loom.View]';
+	}
+
+	const ctx = { usesDom: false, scopeAttr };
 	const viewExpr = compileNodesToViewExpr(astNodes, allScriptCode, ctx);
 
 	const combinedModule = moduleBlocks.join('\n\n').trim();
@@ -568,8 +922,11 @@ export function compileLoomSfc(source, options = {}) {
 	let styleId = `${componentName.toLowerCase()}-style`;
 	for (let sIdx = 0; sIdx < styles.length; sIdx += 1) {
 		const st = styles[sIdx];
-		const css = st.content.trim();
+		let css = st.content.trim();
 		if (!css) continue;
+		if (st.attrs.scoped && scopeAttr) {
+			css = scopeCss(css, scopeAttr);
+		}
 		const id = typeof st.attrs.id === 'string'
 			? st.attrs.id
 			: (styles.length === 1 ? styleId : `${styleId}-${sIdx}`);
@@ -595,6 +952,7 @@ export function compileLoomSfc(source, options = {}) {
 		code: outLines.join('\n'),
 		componentName,
 		styleId,
+		scopeAttr,
 	};
 }
 
