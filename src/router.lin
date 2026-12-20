@@ -113,7 +113,7 @@ def Router {
 	/// If created inside an active `reactivity.Scope`, automatically unsubscribes on scope disposal.
 	pub fun Hash() -> Router {
 		let initial = NormalizeRoutePath(window.GetHash())
-		let sig = reactivity.CreateSignal(initial)
+		let sig = reactivity.Signal.New(initial)
 		let data = box RouterData{
 			mode: .Hash
 			pathSig: sig
@@ -136,7 +136,7 @@ def Router {
 
 	pub fun History() -> Router {
 		let initial = NormalizeRoutePath(window.GetPathname())
-		let sig = reactivity.CreateSignal(initial)
+		let sig = reactivity.Signal.New(initial)
 		let data = box RouterData{
 			mode: .History
 			pathSig: sig

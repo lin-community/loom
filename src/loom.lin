@@ -61,8 +61,8 @@ def MountHandle {
 /// Mounts the reactive view returned by `render()` into `container` inside a fresh root `Scope`.
 pub fun Mount(container: dom.NodeId, render: () -> View) -> MountHandle {
 	let scope = reactivity.Scope.NewDetached()
-	let view = scope.RunValue[View](render)
-	let nodes = scope.RunValue[List[dom.NodeId]](() => { view.MountInto(container, dom.NodeId.Invalid()) })
+	let view = scope.Run(render)
+	let nodes = scope.Run(() => view.MountInto(container, dom.NodeId.Invalid()))
 	MountHandle{ inner: box MountData{ scope: scope; nodes: nodes; unmounted: false } }
 }
 

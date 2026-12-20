@@ -47,18 +47,17 @@ fun FilterModeFromPath(path: String) -> String {
 }
 
 pub fun CreateTodoApp() -> TodoApp {
-	let items = reactivity.CreateSignal[List[TodoItem]](List[TodoItem].New())
-	let draft = reactivity.CreateSignal("")
-	let editingId = reactivity.CreateSignal(0)
-	let editDraft = reactivity.CreateSignal("")
-	let sortDesc = reactivity.CreateSignal(false)
+	let items = reactivity.Signal.New(List[TodoItem].New())
+	let draft = reactivity.Signal.New("")
+	let editingId = reactivity.Signal.New(0)
+	let editDraft = reactivity.Signal.New("")
+	let sortDesc = reactivity.Signal.New(false)
 	let router = loom.CreateHashRouter()
 	let counter = box IdCounter{ next: 1 }
 
-	let totalCount = reactivity.CreateComputed[I64](() => { items.Get().Len() })
+	let totalCount = reactivity.Computed.New(() => items.Get().Len())
 
-	let activeCount = reactivity.CreateComputed[I64](() => {
-
+	let activeCount = reactivity.Computed.New(() => {
 		let list = items.Get()
 		var n = 0
 		for i in 0..list.Len() {
@@ -71,8 +70,7 @@ pub fun CreateTodoApp() -> TodoApp {
 		n
 	})
 
-	let completedCount = reactivity.CreateComputed[I64](() => {
-
+	let completedCount = reactivity.Computed.New(() => {
 		let list = items.Get()
 		var n = 0
 		for i in 0..list.Len() {
@@ -85,16 +83,14 @@ pub fun CreateTodoApp() -> TodoApp {
 		n
 	})
 
-	let filterMode = reactivity.CreateComputed[String](() => { FilterModeFromPath(router.Path()) })
+	let filterMode = reactivity.Computed.New(() => FilterModeFromPath(router.Path()))
 
-	let allCompleted = reactivity.CreateComputed[Bool](() => {
-
+	let allCompleted = reactivity.Computed.New(() => {
 		let total = totalCount.Get()
 		total > 0 && activeCount.Get() == 0
 	})
 
-	let visibleItems = reactivity.CreateComputed[List[TodoItem]](() => {
-
+	let visibleItems = reactivity.Computed.New(() => {
 		let list = items.Get()
 		let mode = filterMode.Get()
 		let desc = sortDesc.Get()
@@ -295,124 +291,52 @@ def TodoApp {
 fun RenderTodoItem(app: TodoApp, itemSig: reactivity.Signal[TodoItem]) -> loom.View {
 	let itemId = itemSig.Peek().id
 
-	let toggleInput = loom.Input().Type("checkbox").Class("toggle").Attr("data-action", "toggle").DynChecked(() => itemSig.Get().completed).OnChange((ev: dom.Event) => { app.SetTodoCompleted(itemId, ev.checked) })
-
-	let titleLabel = loom.Label().Class("todo-label").DynText(() => itemSig.Get().title).OnDblClick((ev: dom.Event) => {
-
+	loom.Li().Id("todo-${itemId}").Class("todo-item").Attr("data-id", "${itemId}").DynClass("completed", () => itemSig.Get().completed).DynClass("editing", () => app.editingId.Get() == itemId).ChildEl(loom.Div().Class("view").ChildEl(loom.Input().Type("checkbox").Class("toggle").Attr("data-action", "toggle").DynChecked(() => itemSig.Get().completed).OnChange((ev: dom.Event) => { app.SetTodoCompleted(itemId, ev.checked) })).ChildEl(loom.Label().Class("todo-label").DynText(() => itemSig.Get().title).OnDblClick((ev: dom.Event) => {
 		_ = ev
 		app.StartEdit(itemId, itemSig.Peek().title)
-	})
-
-	let deleteBtn = loom.Button().Type("button").Class("destroy").Attr("aria-label", "Delete").Text("×").OnClick((ev: dom.Event) => {
-
+	})).ChildEl(loom.Button().Type("button").Class("destroy").Attr("aria-label", "Delete").Text("×").OnClick((ev: dom.Event) => {
 		_ = ev
 		app.DeleteTodo(itemId)
-	})
-
-	let viewRow = loom.Div().Class("view").ChildEl(toggleInput).ChildEl(titleLabel).ChildEl(deleteBtn)
-
-	let editView = loom.ShowWhen(() => app.editingId.Get() == itemId, () => {
-
-		let editInput = loom.Input().Type("text").Class("edit-input").ModelValue(app.editDraft).OnKeyDown((ev: dom.Event) => {
-
-			if ev.key == "Enter" {
-				app.CommitEdit(itemId)
-			} else if ev.key == "Escape" {
-				app.CancelEdit()
-			}
-		})
-
-		let saveBtn = loom.Button().Type("button").Class("save-edit").Text("Save").OnClick((ev: dom.Event) => {
-
-			_ = ev
+	}))).Child(loom.ShowWhen(() => app.editingId.Get() == itemId, () => { loom.Div().Class("edit-row").ChildEl(loom.Input().Type("text").Class("edit-input").ModelValue(app.editDraft).OnKeyDown((ev: dom.Event) => {
+		if ev.key == "Enter" {
 			app.CommitEdit(itemId)
-		})
-
-		let cancelBtn = loom.Button().Type("button").Class("cancel-edit").Text("Cancel").OnClick((ev: dom.Event) => {
-
-			_ = ev
+		} else if ev.key == "Escape" {
 			app.CancelEdit()
-		})
-
-		loom.Div().Class("edit-row").ChildEl(editInput).ChildEl(saveBtn).ChildEl(cancelBtn).Build()
-	})
-
-	loom.Li().Id("todo-${itemId}").Class("todo-item").Attr("data-id", "${itemId}").DynClass("completed", () => itemSig.Get().completed).DynClass("editing", () => app.editingId.Get() == itemId).ChildEl(viewRow).Child(editView).Build()
+		}
+	})).ChildEl(loom.Button().Type("button").Class("save-edit").Text("Save").OnClick((ev: dom.Event) => {
+		_ = ev
+		app.CommitEdit(itemId)
+	})).ChildEl(loom.Button().Type("button").Class("cancel-edit").Text("Cancel").OnClick((ev: dom.Event) => {
+		_ = ev
+		app.CancelEdit()
+	})).Build() })).Build()
 }
 
 pub fun RenderTodoView(app: TodoApp) -> loom.View {
-	let heading = loom.H1().Id("app-title").Text("todos")
-
-	let newInput = loom.Input().Id("new-todo").Type("text").Class("new-todo").Placeholder("What needs to be done?").ModelValue(app.draft).OnKeyDown((ev: dom.Event) => {
-
+	loom.Section().Id("todomvc-app").Class("todoapp").ChildEl(loom.Header().Class("header").ChildEl(loom.H1().Id("app-title").Text("todos")).ChildEl(loom.Div().Class("input-row").ChildEl(loom.Input().Id("new-todo").Type("text").Class("new-todo").Placeholder("What needs to be done?").ModelValue(app.draft).OnKeyDown((ev: dom.Event) => {
 		if ev.key == "Enter" {
 			_ = app.AddDraft()
 		}
-	})
-
-	let addBtn = loom.Button().Id("add-btn").Type("button").Class("add-btn").Text("Add").OnClick((ev: dom.Event) => {
-
+	})).ChildEl(loom.Button().Id("add-btn").Type("button").Class("add-btn").Text("Add").OnClick((ev: dom.Event) => {
 		_ = ev
 		_ = app.AddDraft()
-	})
-
-	let sortBtn = loom.Button().Id("sort-toggle").Type("button").Class("sort-btn").DynText(() => {
-
+	})).ChildEl(loom.Button().Id("sort-toggle").Type("button").Class("sort-btn").DynText(() => {
 		if app.sortDesc.Get() { return "Order: Desc" }
 		"Order: Asc"
 	}).OnClick((ev: dom.Event) => {
-
 		_ = ev
 		app.ToggleSortOrder()
-	})
-
-	let inputRow = loom.Div().Class("input-row").ChildEl(newInput).ChildEl(addBtn).ChildEl(sortBtn)
-	let headerEl = loom.Header().Class("header").ChildEl(heading).ChildEl(inputRow)
-
-	// Stats panel driven by Computed signals
-	let statTotal = loom.Span().Id("stat-total").Class("stat-pill").DynText(() => "Total: ${app.totalCount.Get()}")
-	let statActive = loom.Span().Id("stat-active").Class("stat-pill").DynText(() => "Active: ${app.activeCount.Get()}")
-	let statCompleted = loom.Span().Id("stat-completed").Class("stat-pill").DynText(() => "Completed: ${app.completedCount.Get()}")
-	let statFilter = loom.Span().Id("stat-filter").Class("stat-pill").DynText(() => "Filter: ${app.filterMode.Get()}")
-	let statsPanel = loom.Section().Id("stats-panel").Class("stats-panel").ChildEl(statTotal).ChildEl(statActive).ChildEl(statCompleted).ChildEl(statFilter)
-
-	// Main list or empty hint via Show
-	let mainSection = loom.Show(() => app.totalCount.Get() > 0, () => {
-		let toggleAllInput = loom.Input().Id("toggle-all").Type("checkbox").Class("toggle-all").DynChecked(() => app.allCompleted.Get()).OnChange((ev: dom.Event) => {
-			_ = ev
-			app.ToggleAll()
-		})
-		let toggleAllLabel = loom.Label().ForId("toggle-all").Text("Mark all as complete")
-		let bulkBar = loom.Div().Class("bulk-bar").ChildEl(toggleAllInput).ChildEl(toggleAllLabel)
-
-		let listView = loom.ForReactive[TodoItem](() => app.visibleItems.Get(), (it: TodoItem) => "${it.id}", (sig: reactivity.Signal[TodoItem]) => RenderTodoItem(app, sig))
-		let ulEl = loom.Ul().Id("todo-list").Class("todo-list").Child(listView)
-
-		loom.Section().Id("todo-list-section").Class("main").ChildEl(bulkBar).ChildEl(ulEl).Build()
-	}, () => { loom.P().Id("empty-state").Class("empty-state").Text("No todos yet. Add one above!").Build() })
-
-	// Footer with Hash route filters & conditional Clear Completed button
-	let leftCount = loom.Span().Id("todo-count").Class("todo-count").DynText(() => {
+	})))).ChildEl(loom.Section().Id("stats-panel").Class("stats-panel").ChildEl(loom.Span().Id("stat-total").Class("stat-pill").DynText(() => "Total: ${app.totalCount.Get()}")).ChildEl(loom.Span().Id("stat-active").Class("stat-pill").DynText(() => "Active: ${app.activeCount.Get()}")).ChildEl(loom.Span().Id("stat-completed").Class("stat-pill").DynText(() => "Completed: ${app.completedCount.Get()}")).ChildEl(loom.Span().Id("stat-filter").Class("stat-pill").DynText(() => "Filter: ${app.filterMode.Get()}"))).Child(loom.Show(() => app.totalCount.Get() > 0, () => { loom.Section().Id("todo-list-section").Class("main").ChildEl(loom.Div().Class("bulk-bar").ChildEl(loom.Input().Id("toggle-all").Type("checkbox").Class("toggle-all").DynChecked(() => app.allCompleted.Get()).OnChange((ev: dom.Event) => {
+		_ = ev
+		app.ToggleAll()
+	})).ChildEl(loom.Label().ForId("toggle-all").Text("Mark all as complete"))).ChildEl(loom.Ul().Id("todo-list").Class("todo-list").Child(loom.ForReactive(() => app.visibleItems.Get(), (it: TodoItem) => "${it.id}", (sig: reactivity.Signal[TodoItem]) => RenderTodoItem(app, sig)))).Build() }, () => { loom.P().Id("empty-state").Class("empty-state").Text("No todos yet. Add one above!").Build() })).ChildEl(loom.Footer().Id("todo-footer").Class("footer").ChildEl(loom.Span().Id("todo-count").Class("todo-count").DynText(() => {
 		let n = app.activeCount.Get()
 		if n == 1 { return "1 item left" }
 		"${n} items left"
-	})
-
-	let allLink = loom.Link(app.router, "/all", "All").Id("filter-all").Class("filter-link").DynClass("selected", () => app.filterMode.Get() == "all")
-	let activeLink = loom.Link(app.router, "/active", "Active").Id("filter-active").Class("filter-link").DynClass("selected", () => app.filterMode.Get() == "active")
-	let completedLink = loom.Link(app.router, "/completed", "Completed").Id("filter-completed").Class("filter-link").DynClass("selected", () => app.filterMode.Get() == "completed")
-
-	let filterList = loom.Ul().Class("filters").ChildEl(loom.Li().ChildEl(allLink)).ChildEl(loom.Li().ChildEl(activeLink)).ChildEl(loom.Li().ChildEl(completedLink))
-
-	let clearBtnView = loom.ShowWhen(() => app.completedCount.Get() > 0, () => { loom.Button().Id("clear-completed").Type("button").Class("clear-completed").DynText(() => "Clear completed (${app.completedCount.Get()})").OnClick((ev: dom.Event) => {
-
+	})).ChildEl(loom.Ul().Class("filters").ChildEl(loom.Li().ChildEl(loom.Link(app.router, "/all", "All").Id("filter-all").Class("filter-link").DynClass("selected", () => app.filterMode.Get() == "all"))).ChildEl(loom.Li().ChildEl(loom.Link(app.router, "/active", "Active").Id("filter-active").Class("filter-link").DynClass("selected", () => app.filterMode.Get() == "active"))).ChildEl(loom.Li().ChildEl(loom.Link(app.router, "/completed", "Completed").Id("filter-completed").Class("filter-link").DynClass("selected", () => app.filterMode.Get() == "completed")))).Child(loom.ShowWhen(() => app.completedCount.Get() > 0, () => { loom.Button().Id("clear-completed").Type("button").Class("clear-completed").DynText(() => "Clear completed (${app.completedCount.Get()})").OnClick((ev: dom.Event) => {
 		_ = ev
 		app.ClearCompleted()
-	}).Build() })
-
-	let footerEl = loom.Footer().Id("todo-footer").Class("footer").ChildEl(leftCount).ChildEl(filterList).Child(clearBtnView)
-
-	loom.Section().Id("todomvc-app").Class("todoapp").ChildEl(headerEl).ChildEl(statsPanel).Child(mainSection).ChildEl(footerEl).Build()
+	}).Build() }))).Build()
 }
 
 pub fun MountTodoApp(container: dom.NodeId) -> loom.MountHandle {

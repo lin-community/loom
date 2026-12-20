@@ -39,7 +39,7 @@ struct ScopeNode {
 	id: I64
 	disposed: Bool
 	counted: Bool
-	parentId: I64
+	parent: ?^ScopeNode
 	children: List[^ScopeNode]
 	effects: List[^GraphNode]
 	cleanups: List[^CleanupEntry]
@@ -52,7 +52,6 @@ struct Runtime {
 	batchDepth: I64
 	flushing: Bool
 	pendingEffects: List[^GraphNode]
-	scopesById: Map[I64, ^ScopeNode]
 	activeEffects: I64
 	activeScopes: I64
 	cycleGuardHits: I64
@@ -72,7 +71,6 @@ fun GetRuntime() -> ^Runtime {
 					batchDepth: 0
 					flushing: false
 					pendingEffects: List.New()
-					scopesById: Map.New()
 					activeEffects: 0
 					activeScopes: 0
 					cycleGuardHits: 0
@@ -342,19 +340,8 @@ fun FlushEffects() {
 }
 
 /// Batches multiple signal writes so downstream effects flush once when the
-/// outermost `Batch` completes. Supports arbitrary nesting.
-pub fun Batch(fn: () -> Unit) {
-	let rt = GetRuntime()
-	rt.batchDepth += 1
-	fn()
-	rt.batchDepth -= 1
-	if rt.batchDepth == 0 {
-		FlushEffects()
-	}
-}
-
-/// Batches multiple signal writes and returns the result of `fn`.
-pub fun BatchValue[T](fn: () -> T) -> T {
+/// outermost `Batch` completes. Supports arbitrary nesting and return values.
+pub fun Batch[T](fn: () -> T) -> T {
 	let rt = GetRuntime()
 	rt.batchDepth += 1
 	let res = fn()
@@ -366,17 +353,8 @@ pub fun BatchValue[T](fn: () -> T) -> T {
 }
 
 /// Executes `fn` without registering any reactive dependencies on the
-/// currently active `Effect` or `Computed`.
-pub fun Untrack(fn: () -> Unit) {
-	let rt = GetRuntime()
-	let prev = rt.activeSub
-	rt.activeSub = .None
-	fn()
-	rt.activeSub = prev
-}
-
-/// Executes `fn` untracked and returns its value.
-pub fun UntrackValue[T](fn: () -> T) -> T {
+/// currently active `Effect` or `Computed`, returning its result.
+pub fun Untrack[T](fn: () -> T) -> T {
 	let rt = GetRuntime()
 	let prev = rt.activeSub
 	rt.activeSub = .None

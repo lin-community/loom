@@ -8,22 +8,15 @@ pub struct Scope {
 
 fun NewScopeNode(parent: ?^ScopeNode, counted: Bool) -> ^ScopeNode {
 	let rt = GetRuntime()
-	var parentId: I64 = 0
-	if let .Some(p) = parent {
-		if !p.disposed {
-			parentId = p.id
-		}
-	}
 	let node = box ScopeNode{
 		id: NextId()
 		disposed: false
 		counted: counted
-		parentId: parentId
+		parent: parent
 		children: List.New()
 		effects: List.New()
 		cleanups: List.New()
 	}
-	rt.scopesById.Set(node.id, node)
 	if counted {
 		rt.activeScopes += 1
 	}
@@ -75,15 +68,15 @@ fun DisposeScopeNode(node: ^ScopeNode) {
 		rt.activeScopes -= 1
 	}
 	RunScopeCleanupsAndChildren(node)
-	if node.parentId > 0 {
-		if let .Some(p) = rt.scopesById.Get(node.parentId) {
+	match node.parent {
+		.Some(p) => {
 			if !p.disposed {
 				RemoveScopeById(var p.children, node.id)
 			}
 		}
-		node.parentId = 0
+		.None => {}
 	}
-	_ = rt.scopesById.Delete(node.id)
+	node.parent = .None
 }
 
 def Scope {
@@ -100,19 +93,8 @@ def Scope {
 		Scope{ inner: NewScopeNode(.None, true) }
 	}
 
-	/// Executes `fn` with this scope set as the active owner.
-
-	pub fun Run(self, fn: () -> Unit) {
-		let rt = GetRuntime()
-		let prev = rt.activeScope
-		rt.activeScope = .Some(self.inner)
-		fn()
-		rt.activeScope = prev
-	}
-
 	/// Executes `fn` with this scope set as the active owner and returns its value.
-
-	pub fun RunValue[T](self, fn: () -> T) -> T {
+	pub fun Run[T](self, fn: () -> T) -> T {
 		let rt = GetRuntime()
 		let prev = rt.activeScope
 		rt.activeScope = .Some(self.inner)
@@ -154,14 +136,9 @@ pub fun CreateRoot(fn: (Scope) -> Unit) -> Scope {
 	scope
 }
 
-/// Runs `fn` inside the given `scope`.
-pub fun RunInScope(scope: Scope, fn: () -> Unit) {
-	scope.Run(fn)
-}
-
 /// Runs `fn` inside the given `scope` and returns its value.
-pub fun RunInScopeValue[T](scope: Scope, fn: () -> T) -> T {
-	scope.RunValue[T](fn)
+pub fun RunInScope[T](scope: Scope, fn: () -> T) -> T {
+	scope.Run(fn)
 }
 
 /// Registers a cleanup callback on the currently active `Scope` or `Effect`.

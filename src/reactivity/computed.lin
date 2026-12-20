@@ -31,7 +31,7 @@ def[T] Computed[T] {
 			node.version += 1
 			node.state = .Clean
 		})
-		Computed[T]{ inner: data }
+		Computed{ inner: data }
 	}
 
 	/// Ensures the computed value is up to date, tracks it as a dependency

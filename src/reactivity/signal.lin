@@ -14,7 +14,7 @@ def[T] Signal[T] {
 	/// Creates a new `Signal[T]` initialized with `initial`.
 	pub fun New(initial: T) -> Signal[T] {
 		let node = NewGraphNode(.Signal, .Clean)
-		Signal[T]{ inner: box SignalData[T]{ node: node; value: initial } }
+		Signal{ inner: box SignalData[T]{ node: node; value: initial } }
 	}
 
 	/// Reads the signal's value and tracks it as a dependency if called

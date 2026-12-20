@@ -41,13 +41,6 @@ fun ElementChildren(parent: dom.NodeId) -> List[dom.NodeId] {
 	out
 }
 
-fun UnwrapNodeRaw(opt: ?dom.NodeId) -> I32 {
-	match opt {
-		.Some(n) => n.raw
-		.None => 0i32
-	}
-}
-
 @Test
 fun TestDslAndFineGrainedUpdates(t: ^testing.Test) {
 	ResetEnv()
@@ -55,57 +48,46 @@ fun TestDslAndFineGrainedUpdates(t: ^testing.Test) {
 	let baseScopes = reactivity.ActiveScopeCount()
 	let baseListeners = dom.ActiveListenerCount()
 
-	let count = reactivity.CreateSignal(0)
-	let active = reactivity.CreateSignal(false)
-	let color = reactivity.CreateSignal("red")
-	let labelAttr = reactivity.CreateSignal[?String](.Some("initial"))
+	let count = reactivity.Signal.New(0)
+	let active = reactivity.Signal.New(false)
+	let color = reactivity.Signal.New("red")
+	let labelAttr = reactivity.Signal[?String].New(.Some("initial"))
 	let spanRef = box NodeBox{ id: dom.NodeId.Invalid() }
 	let btnRef = box NodeBox{ id: dom.NodeId.Invalid() }
 
 	let root = dom.DocumentBody()
-	let handle = Mount(root, () => {
-		let countSpan = Span().Id("count-val").Ref((n: dom.NodeId) => {
-			spanRef.id = n
-		}).DynClass("active", () => active.Get()).DynStyle("color", () => color.Get()).DynAttr("data-label", () => labelAttr.Get()).DynText(() => "Count: ${count.Get()}")
-
-		let incBtn = Button().Id("inc-btn").Ref((n: dom.NodeId) => {
-
-			btnRef.id = n
-		}).Text("+1").OnClick((ev: dom.Event) => {
-
-			_ = ev
-			count.Update((c: I64) => c + 1)
-		})
-
-		let hdr = Header().ChildEl(H1().Text("Counter"))
-		let sec = Section().ChildEl(countSpan).ChildEl(incBtn)
-		let ftr = Footer().ChildEl(P().Text("done"))
-		Div().Class("app main-box").ChildEl(hdr).ChildEl(sec).ChildEl(ftr).Build()
-	})
+	let handle = Mount(root, () => { Div().Class("app main-box").ChildEl(Header().ChildEl(H1().Text("Counter"))).ChildEl(Section().ChildEl(Span().Id("count-val").Ref((n: dom.NodeId) => {
+		spanRef.id = n
+	}).DynClass("active", () => active.Get()).DynStyle("color", () => color.Get()).DynAttr("data-label", () => labelAttr.Get()).DynText(() => "Count: ${count.Get()}")).ChildEl(Button().Id("inc-btn").Ref((n: dom.NodeId) => {
+		btnRef.id = n
+	}).Text("+1").OnClick((ev: dom.Event) => {
+		_ = ev
+		count.Update((c: I64) => c + 1)
+	}))).ChildEl(Footer().ChildEl(P().Text("done"))).Build() })
 
 	let initialSpanId = spanRef.id
 	t.Assert(initialSpanId.IsValid())
 	t.Equal(dom.GetText(initialSpanId), "Count: 0")
 	t.Assert(!dom.HasClass(initialSpanId, "active"))
-	t.Equal(dom.GetStyle(initialSpanId, "color") ?? "", "red")
-	t.Equal(dom.GetAttr(initialSpanId, "data-label") ?? "", "initial")
+	t.Equal(dom.GetStyle(initialSpanId, "color"), .Some("red"))
+	t.Equal(dom.GetAttr(initialSpanId, "data-label"), .Some("initial"))
 
 	// Trigger click event -> fine-grained text update on the exact same NodeId.
 	dom.DispatchClick(btnRef.id)
 	t.Equal(count.Peek(), 1)
 	t.Equal(dom.GetText(initialSpanId), "Count: 1")
-	t.Equal(spanRef.id.raw, initialSpanId.raw)
+	t.Equal(spanRef.id, initialSpanId)
 
 	// Fine-grained class, style, and optional attr updates.
 	active.Set(true)
 	color.Set("blue")
 	labelAttr.Set(.None)
 	t.Assert(dom.HasClass(initialSpanId, "active"))
-	t.Equal(dom.GetStyle(initialSpanId, "color") ?? "", "blue")
+	t.Equal(dom.GetStyle(initialSpanId, "color"), .Some("blue"))
 	t.Assert(!dom.HasAttr(initialSpanId, "data-label"))
 
 	color.Set("")
-	t.Assert(dom.GetStyle(initialSpanId, "color") == .None)
+	t.Equal(dom.GetStyle(initialSpanId, "color"), .None)
 
 	// Unmount cleans up all effects, scopes, and listeners.
 	handle.Unmount()
@@ -120,21 +102,17 @@ fun TestTwoWayModels(t: ^testing.Test) {
 	let baseEffects = reactivity.ActiveEffectCount()
 	let baseListeners = dom.ActiveListenerCount()
 
-	let textSig = reactivity.CreateSignal("hello")
-	let checkSig = reactivity.CreateSignal(false)
+	let textSig = reactivity.Signal.New("hello")
+	let checkSig = reactivity.Signal.New(false)
 	let inputRef = box NodeBox{ id: dom.NodeId.Invalid() }
 	let checkRef = box NodeBox{ id: dom.NodeId.Invalid() }
 
 	let root = dom.DocumentBody()
-	let handle = Mount(root, () => {
-		let txt = Input().Type("text").Placeholder("type here").ModelValue(textSig).Ref((n: dom.NodeId) => {
-			inputRef.id = n
-		})
-		let chk = Input().Type("checkbox").ModelChecked(checkSig).Ref((n: dom.NodeId) => {
-			checkRef.id = n
-		})
-		Div().ChildEl(txt).ChildEl(chk).Build()
-	})
+	let handle = Mount(root, () => { Div().ChildEl(Input().Type("text").Placeholder("type here").ModelValue(textSig).Ref((n: dom.NodeId) => {
+		inputRef.id = n
+	})).ChildEl(Input().Type("checkbox").ModelChecked(checkSig).Ref((n: dom.NodeId) => {
+		checkRef.id = n
+	})).Build() })
 
 	t.Equal(dom.GetValue(inputRef.id), "hello")
 	t.Assert(!dom.GetChecked(checkRef.id))
@@ -165,26 +143,22 @@ fun TestShowAnchorAndZeroLeak(t: ^testing.Test) {
 	let baseScopes = reactivity.ActiveScopeCount()
 	let baseListeners = dom.ActiveListenerCount()
 
-	let visible = reactivity.CreateSignal(true)
-	let num = reactivity.CreateSignal(10)
+	let visible = reactivity.Signal.New(true)
+	let num = reactivity.Signal.New(10)
 	let clicks = box IntBox{ val: 0 }
 	let renders = box IntBox{ val: 0 }
 	let thenBtnRef = box NodeBox{ id: dom.NodeId.Invalid() }
 
 	let root = dom.DocumentBody()
-	let handle = Mount(root, () => {
-		let condView = Show(() => visible.Get() && num.Get() > 0, () => {
-			renders.val += 1
-			let btn = Button().Id("then-btn").Ref((n: dom.NodeId) => {
-				thenBtnRef.id = n
-			}).DynText(() => "num=${num.Get()}").OnClick((ev: dom.Event) => {
-				_ = ev
-				clicks.val += 1
-			})
-			btn.Build()
-		}, () => { Span().Id("else-span").Text("hidden").Build() })
-		Div().Id("host").Child(condView).Build()
-	})
+	let handle = Mount(root, () => { Div().Id("host").Child(Show(() => visible.Get() && num.Get() > 0, () => {
+		renders.val += 1
+		Button().Id("then-btn").Ref((n: dom.NodeId) => {
+			thenBtnRef.id = n
+		}).DynText(() => "num=${num.Get()}").OnClick((ev: dom.Event) => {
+			_ = ev
+			clicks.val += 1
+		}).Build()
+	}, () => Span().Id("else-span").Text("hidden").Build())).Build() })
 
 	let firstBtnId = thenBtnRef.id
 	t.Assert(firstBtnId.IsValid())
@@ -203,7 +177,7 @@ fun TestShowAnchorAndZeroLeak(t: ^testing.Test) {
 	// Switch to fallback -> old branch's Effect and click listener MUST be disposed!
 	visible.Set(false)
 	t.Equal(dom.ActiveListenerCount(), baseListeners)
-	t.Assert(dom.QuerySelector("#then-btn") == .None)
+	t.Equal(dom.QuerySelector("#then-btn"), .None)
 	t.Assert(dom.QuerySelector("#else-span") != .None)
 
 	// Dispatching click on the detached old button must NOT fire the disposed listener.
@@ -241,7 +215,7 @@ fun TestForKeyedReconciliation(t: ^testing.Test) {
 	initial.Push(TodoRow{ id: "b"; title: "Beta" })
 	initial.Push(TodoRow{ id: "c"; title: "Gamma" })
 
-	let items = reactivity.CreateSignal(initial)
+	let items = reactivity.Signal.New(initial)
 	let ulRef = box NodeBox{ id: dom.NodeId.Invalid() }
 	let trackers = box TestForTrackers{
 		renderCounts: Map[String, I64].New()
@@ -250,30 +224,26 @@ fun TestForKeyedReconciliation(t: ^testing.Test) {
 	let lastClicked = box StrBox{ val: "" }
 
 	let root = dom.DocumentBody()
-	let handle = Mount(root, () => {
-		let listView = For[TodoRow](() => items.Get(), (r: TodoRow) => r.id, (r: TodoRow) => {
-			var prevCount = 0
-			if let .Some(c) = trackers.renderCounts.Get(r.id) {
-				prevCount = c
-			}
-			trackers.renderCounts.Set(r.id, prevCount + 1)
-			let li = Li().Attr("data-key", r.id).Text(r.title).Ref((n: dom.NodeId) => { trackers.nodeByKey.Set(r.id, n) }).OnClick((ev: dom.Event) => {
-				_ = ev
-				lastClicked.val = r.id
-			})
-			li.Build()
-		})
-		Ul().Id("list").Ref((n: dom.NodeId) => {
-			ulRef.id = n
-		}).Child(listView).Build()
-	})
+	let handle = Mount(root, () => { Ul().Id("list").Ref((n: dom.NodeId) => {
+		ulRef.id = n
+	}).Child(For(() => items.Get(), (r: TodoRow) => r.id, (r: TodoRow) => {
+		var prevCount = 0
+		if let .Some(c) = trackers.renderCounts.Get(r.id) {
+			prevCount = c
+		}
+		trackers.renderCounts.Set(r.id, prevCount + 1)
+		Li().Attr("data-key", r.id).Text(r.title).Ref((n: dom.NodeId) => { trackers.nodeByKey.Set(r.id, n) }).OnClick((ev: dom.Event) => {
+			_ = ev
+			lastClicked.val = r.id
+		}).Build()
+	})).Build() })
 
-	let idA = UnwrapNodeRaw(trackers.nodeByKey.Get("a"))
-	let idB = UnwrapNodeRaw(trackers.nodeByKey.Get("b"))
-	let idC = UnwrapNodeRaw(trackers.nodeByKey.Get("c"))
-	t.Assert(idA > 0i32)
-	t.Assert(idB > 0i32)
-	t.Assert(idC > 0i32)
+	let idA = trackers.nodeByKey.Get("a")
+	let idB = trackers.nodeByKey.Get("b")
+	let idC = trackers.nodeByKey.Get("c")
+	t.Assert(idA != .None)
+	t.Assert(idB != .None)
+	t.Assert(idC != .None)
 	t.Equal(dom.ActiveListenerCount(), baseListeners + 3)
 
 	// 1. Append "d" and prepend "z": a, b, c must keep exact NodeId and render count == 1.
@@ -285,23 +255,23 @@ fun TestForKeyedReconciliation(t: ^testing.Test) {
 	list2.Push(TodoRow{ id: "d"; title: "Delta" })
 	items.Set(list2)
 
-	let idZ = UnwrapNodeRaw(trackers.nodeByKey.Get("z"))
-	let idD = UnwrapNodeRaw(trackers.nodeByKey.Get("d"))
-	t.Equal(UnwrapNodeRaw(trackers.nodeByKey.Get("a")), idA)
-	t.Equal(UnwrapNodeRaw(trackers.nodeByKey.Get("b")), idB)
-	t.Equal(UnwrapNodeRaw(trackers.nodeByKey.Get("c")), idC)
-	t.Equal(trackers.renderCounts.Get("a") ?? 0, 1)
-	t.Equal(trackers.renderCounts.Get("b") ?? 0, 1)
-	t.Equal(trackers.renderCounts.Get("c") ?? 0, 1)
+	let idZ = trackers.nodeByKey.Get("z")
+	let idD = trackers.nodeByKey.Get("d")
+	t.Equal(trackers.nodeByKey.Get("a"), idA)
+	t.Equal(trackers.nodeByKey.Get("b"), idB)
+	t.Equal(trackers.nodeByKey.Get("c"), idC)
+	t.Equal(trackers.renderCounts.Get("a"), .Some(1))
+	t.Equal(trackers.renderCounts.Get("b"), .Some(1))
+	t.Equal(trackers.renderCounts.Get("c"), .Some(1))
 	t.Equal(dom.ActiveListenerCount(), baseListeners + 5)
 
 	let els2 = ElementChildren(ulRef.id)
 	t.Equal(els2.Len(), 5)
-	t.Equal(UnwrapNodeRaw(els2.Get(0)), idZ)
-	t.Equal(UnwrapNodeRaw(els2.Get(1)), idA)
-	t.Equal(UnwrapNodeRaw(els2.Get(2)), idB)
-	t.Equal(UnwrapNodeRaw(els2.Get(3)), idC)
-	t.Equal(UnwrapNodeRaw(els2.Get(4)), idD)
+	t.Equal(els2.Get(0), idZ)
+	t.Equal(els2.Get(1), idA)
+	t.Equal(els2.Get(2), idB)
+	t.Equal(els2.Get(3), idC)
+	t.Equal(els2.Get(4), idD)
 
 	// 2. Reorder to [d, b, z, c, a]: ALL 5 NodeIds reused with render count == 1.
 	var list3 = List[TodoRow].New()
@@ -314,16 +284,16 @@ fun TestForKeyedReconciliation(t: ^testing.Test) {
 
 	let els3 = ElementChildren(ulRef.id)
 	t.Equal(els3.Len(), 5)
-	t.Equal(UnwrapNodeRaw(els3.Get(0)), idD)
-	t.Equal(UnwrapNodeRaw(els3.Get(1)), idB)
-	t.Equal(UnwrapNodeRaw(els3.Get(2)), idZ)
-	t.Equal(UnwrapNodeRaw(els3.Get(3)), idC)
-	t.Equal(UnwrapNodeRaw(els3.Get(4)), idA)
-	t.Equal(trackers.renderCounts.Get("a") ?? 0, 1)
-	t.Equal(trackers.renderCounts.Get("b") ?? 0, 1)
-	t.Equal(trackers.renderCounts.Get("c") ?? 0, 1)
-	t.Equal(trackers.renderCounts.Get("d") ?? 0, 1)
-	t.Equal(trackers.renderCounts.Get("z") ?? 0, 1)
+	t.Equal(els3.Get(0), idD)
+	t.Equal(els3.Get(1), idB)
+	t.Equal(els3.Get(2), idZ)
+	t.Equal(els3.Get(3), idC)
+	t.Equal(els3.Get(4), idA)
+	t.Equal(trackers.renderCounts.Get("a"), .Some(1))
+	t.Equal(trackers.renderCounts.Get("b"), .Some(1))
+	t.Equal(trackers.renderCounts.Get("c"), .Some(1))
+	t.Equal(trackers.renderCounts.Get("d"), .Some(1))
+	t.Equal(trackers.renderCounts.Get("z"), .Some(1))
 
 	// 3. Filter down to [b, c]: b & c keep NodeIds; d, z, a listeners are disposed.
 	var list4 = List[TodoRow].New()
@@ -333,16 +303,20 @@ fun TestForKeyedReconciliation(t: ^testing.Test) {
 
 	let els4 = ElementChildren(ulRef.id)
 	t.Equal(els4.Len(), 2)
-	t.Equal(UnwrapNodeRaw(els4.Get(0)), idB)
-	t.Equal(UnwrapNodeRaw(els4.Get(1)), idC)
+	t.Equal(els4.Get(0), idB)
+	t.Equal(els4.Get(1), idC)
 	t.Equal(dom.ActiveListenerCount(), baseListeners + 2)
 
 	// Clicking removed node "a" must not trigger its disposed listener.
-	dom.DispatchClick(dom.NodeId{ raw: idA })
+	if let .Some(nA) = idA {
+		dom.DispatchClick(nA)
+	}
 	t.Equal(lastClicked.val, "")
 
 	// Clicking kept node "b" still works.
-	dom.DispatchClick(dom.NodeId{ raw: idB })
+	if let .Some(nB) = idB {
+		dom.DispatchClick(nB)
+	}
 	t.Equal(lastClicked.val, "b")
 
 	// 4. Empty list -> 0 item listeners.
@@ -361,16 +335,13 @@ fun TestForReactiveInPlaceUpdate(t: ^testing.Test) {
 	ResetEnv()
 	var list1 = List[TodoRow].New()
 	list1.Push(TodoRow{ id: "1"; title: "Old Title" })
-	let items = reactivity.CreateSignal(list1)
+	let items = reactivity.Signal.New(list1)
 	let liRef = box NodeBox{ id: dom.NodeId.Invalid() }
 
 	let root = dom.DocumentBody()
-	let handle = Mount(root, () => {
-		let listView = ForReactive[TodoRow](() => items.Get(), (r: TodoRow) => r.id, (sig: reactivity.Signal[TodoRow]) => { Li().Ref((n: dom.NodeId) => {
-			liRef.id = n
-		}).DynText(() => sig.Get().title).Build() })
-		Ul().Child(listView).Build()
-	})
+	let handle = Mount(root, () => { Ul().Child(ForReactive(() => items.Get(), (r: TodoRow) => r.id, (sig: reactivity.Signal[TodoRow]) => { Li().Ref((n: dom.NodeId) => {
+		liRef.id = n
+	}).DynText(() => sig.Get().title).Build() })).Build() })
 
 	let firstId = liRef.id
 	t.Equal(dom.GetText(firstId), "Old Title")
@@ -379,7 +350,7 @@ fun TestForReactiveInPlaceUpdate(t: ^testing.Test) {
 	list2.Push(TodoRow{ id: "1"; title: "New Title" })
 	items.Set(list2)
 
-	t.Equal(liRef.id.raw, firstId.raw)
+	t.Equal(liRef.id, firstId)
 	t.Equal(dom.GetText(firstId), "New Title")
 	handle.Unmount()
 }
@@ -391,8 +362,8 @@ fun TestRouterHashAndHistory(t: ^testing.Test) {
 	// Route pattern matching & params
 	let m1 = MatchRoute("/users/:id/posts/:postId", "/users/42/posts/99/")
 	t.Assert(m1.matched)
-	t.Equal(m1.Param("id") ?? "", "42")
-	t.Equal(m1.Param("postId") ?? "", "99")
+	t.Equal(m1.Param("id"), .Some("42"))
+	t.Equal(m1.Param("postId"), .Some("99"))
 
 	let m2 = MatchRoute("/active", "#/active")
 	t.Assert(m2.matched)
@@ -411,13 +382,11 @@ fun TestRouterHashAndHistory(t: ^testing.Test) {
 	let root = dom.DocumentBody()
 	let handle = Mount(root, () => {
 		let router = CreateHashRouter()
-		let pathSpan = Span().Ref((n: dom.NodeId) => {
+		Div().ChildEl(Span().Ref((n: dom.NodeId) => {
 			pathTextRef.id = n
-		}).DynText(() => router.Path())
-		let activeLink = Link(router, "/active", "Active").Ref((n: dom.NodeId) => {
+		}).DynText(() => router.Path())).ChildEl(Link(router, "/active", "Active").Ref((n: dom.NodeId) => {
 			activeLinkRef.id = n
-		}).DynClass("selected", () => router.IsActive("/active"))
-		Div().ChildEl(pathSpan).ChildEl(activeLink).Build()
+		}).DynClass("selected", () => router.IsActive("/active"))).Build()
 	})
 
 	t.Equal(window.ActiveHashListenerCount(), 1)
@@ -445,20 +414,15 @@ fun TestRenderToStringSsr(t: ^testing.Test) {
 	let baseScopes = reactivity.ActiveScopeCount()
 	let baseListeners = dom.ActiveListenerCount()
 
-	let showTitle = reactivity.CreateSignal(true)
+	let showTitle = reactivity.Signal.New(true)
 	var rows = List[TodoRow].New()
 	rows.Push(TodoRow{ id: "1"; title: "Buy milk" })
 	rows.Push(TodoRow{ id: "2"; title: "Write Lin" })
-	let items = reactivity.CreateSignal(rows)
+	let items = reactivity.Signal.New(rows)
 
-	let html = RenderToString(() => {
-
-		let titleView = ShowWhen(() => showTitle.Get(), () => H1().Text("todos").Build())
-		let listView = For[TodoRow](() => items.Get(), (r: TodoRow) => r.id, (r: TodoRow) => Li().Text(r.title).OnClick((ev: dom.Event) => {
-			_ = ev
-		}).Build())
-		Section().Class("todoapp").Child(titleView).ChildEl(Ul().Class("todo-list").Child(listView)).Build()
-	})
+	let html = RenderToString(() => { Section().Class("todoapp").Child(ShowWhen(() => showTitle.Get(), () => H1().Text("todos").Build())).ChildEl(Ul().Class("todo-list").Child(For(() => items.Get(), (r: TodoRow) => r.id, (r: TodoRow) => Li().Text(r.title).OnClick((ev: dom.Event) => {
+		_ = ev
+	}).Build()))).Build() })
 
 	t.Assert(html.Contains("<section class=\"todoapp\">"))
 	t.Assert(html.Contains("<h1>todos</h1>"))

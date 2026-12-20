@@ -47,7 +47,6 @@ pub fun Show(cond: () -> Bool, render: () -> View, fallback: () -> View) -> View
 		reactivity.OnCleanup(() => { DisposeShowBranch(st) })
 
 		_ = reactivity.Effect(() => {
-
 			let next = cond()
 			if st.initialized && st.showing == next { return }
 			reactivity.Untrack(() => {
@@ -57,14 +56,14 @@ pub fun Show(cond: () -> Bool, render: () -> View, fallback: () -> View) -> View
 				let childScope = reactivity.Scope.NewDetached()
 				st.branchScope = childScope
 				st.hasScope = true
-				let view = childScope.RunValue[View](() => {
+				let view = childScope.Run(() => {
 					if next {
 						render()
 					} else {
 						fallback()
 					}
 				})
-				let mounted = childScope.RunValue[List[dom.NodeId]](() => { view.MountInto(parent, endAnchor) })
+				let mounted = childScope.Run(() => view.MountInto(parent, endAnchor))
 				st.branchNodes = mounted
 			})
 		})
@@ -205,7 +204,6 @@ pub fun For[T](items: () -> List[T], keyFn: (T) -> String, render: (T) -> View) 
 		let st = box ForState[T]{ entries: List[^KeyedEntry[T]].New() }
 
 		reactivity.OnCleanup(() => {
-
 			for i in 0..st.entries.Len() {
 				if let .Some(entry) = st.entries.Get(i) {
 					entry.scope.Dispose()
@@ -220,7 +218,6 @@ pub fun For[T](items: () -> List[T], keyFn: (T) -> String, render: (T) -> View) 
 		})
 
 		_ = reactivity.Effect(() => {
-
 			let nextItems = items()
 			reactivity.Untrack(() => {
 				var oldMap = Map[String, ^KeyedEntry[T]].New()
@@ -250,7 +247,7 @@ pub fun For[T](items: () -> List[T], keyFn: (T) -> String, render: (T) -> View) 
 						}
 						if !reused {
 							let itemScope = reactivity.Scope.NewDetached()
-							let view = itemScope.RunValue[View](() => render(item))
+							let view = itemScope.Run(() => render(item))
 							let created = box KeyedEntry[T]{
 								key: k
 								scope: itemScope
@@ -291,7 +288,7 @@ pub fun For[T](items: () -> List[T], keyFn: (T) -> String, render: (T) -> View) 
 					if let .Some(entry) = newEntries.Get(idx) {
 						if entry.isNew {
 							if let .Some(view) = entry.pendingView {
-								let mounted = entry.scope.RunValue[List[dom.NodeId]](() => { view.MountInto(parent, nextAnchor) })
+								let mounted = entry.scope.Run(() => view.MountInto(parent, nextAnchor))
 								entry.nodes = mounted
 								entry.pendingView = .None
 							}
@@ -352,7 +349,7 @@ pub fun ForReactive[T](items: () -> List[T], keyFn: (T) -> String, render: (reac
 			list
 		}, keyFn, (item: T) => {
 			let k = keyFn(item)
-			let sig = reactivity.CreateSignal(item)
+			let sig = reactivity.Signal.New(item)
 			signals.entries.Set(k, sig)
 			reactivity.OnCleanup(() => {
 				_ = signals.entries.Delete(k)

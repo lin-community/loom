@@ -21,8 +21,8 @@ fun NewLog() -> ^LogBox {
 @Test
 fun TestSignalBasicAndPeekUntrack(t: ^testing.Test) {
 	let baseEffects = ActiveEffectCount()
-	let a = CreateSignal(10)
-	let b = Signal[I64].New(20)
+	let a = Signal.New(10)
+	let b = Signal.New(20)
 	let runs = NewCounter()
 	let lastSum = NewCounter()
 
@@ -33,11 +33,10 @@ fun TestSignalBasicAndPeekUntrack(t: ^testing.Test) {
 	t.Equal(a.Peek(), 15)
 
 	let handle = Effect(() => {
-
 		runs.n += 1
 		let av = a.Get()
 		let bv = b.Peek()
-		let cv = UntrackValue[I64](() => b.Get())
+		let cv = Untrack(() => b.Get())
 		Untrack(() => {
 			_ = b.Get()
 		})
@@ -69,27 +68,22 @@ fun TestSignalBasicAndPeekUntrack(t: ^testing.Test) {
 @Test
 fun TestComputedLazyAndDiamondGlitchFree(t: ^testing.Test) {
 	let baseEffects = ActiveEffectCount()
-	let a = CreateSignal(1)
+	let a = Signal.New(1)
 	let bRuns = NewCounter()
 	let cRuns = NewCounter()
 	let dRuns = NewCounter()
 	let eRuns = NewCounter()
 	let observed = NewCounter()
 
-	let b = Computed[I64].New(() => {
-
+	let b = Computed.New(() => {
 		bRuns.n += 1
 		a.Get() * 2
 	})
-
-	let c = Computed[I64].New(() => {
-
+	let c = Computed.New(() => {
 		cRuns.n += 1
 		a.Get() + 10
 	})
-
-	let d = Computed[I64].New(() => {
-
+	let d = Computed.New(() => {
 		dRuns.n += 1
 		b.Get() + c.Get()
 	})
@@ -134,18 +128,16 @@ fun TestComputedLazyAndDiamondGlitchFree(t: ^testing.Test) {
 @Test
 fun TestDiamondDirectEffectReadsBothBranches(t: ^testing.Test) {
 	let baseEffects = ActiveEffectCount()
-	let a = CreateSignal(2)
-	let b = Computed[I64].New(() => a.Get() * 10)
-	let c = Computed[I64].New(() => a.Get() * 100)
+	let a = Signal.New(2)
+	let b = Computed.New(() => a.Get() * 10)
+	let c = Computed.New(() => a.Get() * 100)
 	let eRuns = NewCounter()
 	let lastVal = NewCounter()
 
 	let eff = Effect(() => {
-
 		eRuns.n += 1
 		lastVal.n = b.Get() + c.Get()
 	})
-
 	t.Equal(eRuns.n, 1)
 	t.Equal(lastVal.n, 220)
 
@@ -160,14 +152,13 @@ fun TestDiamondDirectEffectReadsBothBranches(t: ^testing.Test) {
 @Test
 fun TestDynamicBranchDependencySwitching(t: ^testing.Test) {
 	let baseEffects = ActiveEffectCount()
-	let flag = CreateSignal(true)
-	let left = CreateSignal(1)
-	let right = CreateSignal(100)
+	let flag = Signal.New(true)
+	let left = Signal.New(1)
+	let right = Signal.New(100)
 	let runs = NewCounter()
 	let out = NewCounter()
 
 	let eff = Effect(() => {
-
 		runs.n += 1
 		if flag.Get() {
 			out.n = left.Get()
@@ -207,14 +198,13 @@ fun TestDynamicBranchDependencySwitching(t: ^testing.Test) {
 @Test
 fun TestNestedEffectAndOnCleanup(t: ^testing.Test) {
 	let baseEffects = ActiveEffectCount()
-	let outerSig = CreateSignal(1)
-	let innerSig = CreateSignal(10)
+	let outerSig = Signal.New(1)
+	let innerSig = Signal.New(10)
 	let outerRuns = NewCounter()
 	let innerRuns = NewCounter()
 	let log = NewLog()
 
 	let outer = Effect(() => {
-
 		outerRuns.n += 1
 		let ov = outerSig.Get()
 		OnCleanup(() => { log.items.Push("outer-clean-${I64ToString(ov)}") })
@@ -262,18 +252,16 @@ fun TestNestedEffectAndOnCleanup(t: ^testing.Test) {
 @Test
 fun TestBatchAndNestedBatch(t: ^testing.Test) {
 	let baseEffects = ActiveEffectCount()
-	let a = CreateSignal(1)
-	let b = CreateSignal(2)
-	let c = CreateSignal(3)
+	let a = Signal.New(1)
+	let b = Signal.New(2)
+	let c = Signal.New(3)
 	let runs = NewCounter()
 	let sum = NewCounter()
 
 	let eff = Effect(() => {
-
 		runs.n += 1
 		sum.n = a.Get() + b.Get() + c.Get()
 	})
-
 	t.Equal(runs.n, 1)
 	t.Equal(sum.n, 6)
 
@@ -287,9 +275,9 @@ fun TestBatchAndNestedBatch(t: ^testing.Test) {
 	t.Equal(sum.n, 60)
 
 	// Nested batch flushes only when outermost batch finishes, and returns value.
-	let ret = BatchValue[I64](() => {
+	let ret = Batch(() => {
 		a.Set(100)
-		let innerRet = BatchValue[I64](() => {
+		let innerRet = Batch(() => {
 			b.Set(200)
 			t.Equal(runs.n, 2)
 			42
@@ -315,7 +303,7 @@ struct ScopeBox {
 fun TestScopeTreeDisposalAndCleanupOrder(t: ^testing.Test) {
 	let baseEffects = ActiveEffectCount()
 	let baseScopes = ActiveScopeCount()
-	let sig = CreateSignal(1)
+	let sig = Signal.New(1)
 	let effRuns = NewCounter()
 	let log = NewLog()
 
@@ -323,9 +311,7 @@ fun TestScopeTreeDisposalAndCleanupOrder(t: ^testing.Test) {
 	let detached = Scope.NewDetached()
 	t.Equal(ActiveScopeCount(), baseScopes + 2)
 
-	let childHolder = box ScopeBox{ scope: .None }
-	let grandHolder = box ScopeBox{ scope: .None }
-	RunInScope(root, () => {
+	let childRef = RunInScope(root, () => {
 		OnCleanup(() => log.items.Push("root-1"))
 		OnCleanup(() => log.items.Push("root-2"))
 		_ = Effect(() => {
@@ -333,25 +319,17 @@ fun TestScopeTreeDisposalAndCleanupOrder(t: ^testing.Test) {
 			let _v = sig.Get()
 			OnCleanup(() => log.items.Push("root-eff-clean"))
 		})
-		childHolder.scope = .Some(Scope.New())
+		Scope.New()
 	})
-	let childRef = match childHolder.scope {
-		.Some(c) => c
-		.None => panic "missing child scope"
-	}
-	childRef.Run(() => {
+	let grandRef = childRef.Run(() => {
 		OnCleanup(() => log.items.Push("child-1"))
 		_ = Effect(() => {
 			effRuns.n += 1
 			let _v = sig.Get()
 			OnCleanup(() => log.items.Push("child-eff-clean"))
 		})
-		grandHolder.scope = .Some(Scope.New())
+		Scope.New()
 	})
-	let grandRef = match grandHolder.scope {
-		.Some(g) => g
-		.None => panic "missing grand scope"
-	}
 	grandRef.Run(() => { OnCleanup(() => log.items.Push("grand-1")) })
 
 	t.Equal(ActiveScopeCount(), baseScopes + 4)
@@ -388,25 +366,21 @@ fun TestScopeTreeDisposalAndCleanupOrder(t: ^testing.Test) {
 @Test
 fun TestWatchAndWatchImmediate(t: ^testing.Test) {
 	let baseEffects = ActiveEffectCount()
-	let s = CreateSignal(1)
-	let other = CreateSignal(100)
+	let s = Signal.New(1)
+	let other = Signal.New(100)
 	let log = NewLog()
 
-	let w1 = Watch[I64](() => s.Get(), (next, prev) => {
-
+	let w1 = Watch(() => s.Get(), (next, prev) => {
 		// Reading `other` inside callback must be untracked.
 		let o = other.Get()
 		log.items.Push("w1:${I64ToString(prev)}->${I64ToString(next)}:${I64ToString(o)}")
 	})
 
-	let w2 = WatchImmediate[I64](() => s.Get(), (next, prevOpt) => {
-
+	let w2 = WatchImmediate(() => s.Get(), (next, prevOpt) => {
 		let prevStr = match prevOpt {
-
 			.Some(p) => I64ToString(p)
 			.None => "none"
 		}
-
 		log.items.Push("w2:${prevStr}->${I64ToString(next)}")
 	})
 
@@ -433,7 +407,7 @@ fun TestCycleProtection(t: ^testing.Test) {
 	let baseEffects = ActiveEffectCount()
 
 	// 1. Self-triggering effect does not loop infinitely.
-	let selfSig = CreateSignal(0)
+	let selfSig = Signal.New(0)
 	let selfRuns = NewCounter()
 	let selfEff = Effect(() => {
 		selfRuns.n += 1
@@ -446,8 +420,8 @@ fun TestCycleProtection(t: ^testing.Test) {
 
 	// 2. Mutual ping-pong effects are stopped by the flush iteration guard.
 	let beforeHits = CycleGuardHits()
-	let x = CreateSignal(0)
-	let y = CreateSignal(0)
+	let x = Signal.New(0)
+	let y = Signal.New(0)
 	let e1 = Effect(() => {
 		let v = x.Get()
 		if v > 0 {
@@ -467,7 +441,7 @@ fun TestCycleProtection(t: ^testing.Test) {
 
 	// 3. Circular Computed dependency is detected cleanly without stack overflow.
 	let holder: List[Computed[I64]] = List.New()
-	let cyclic = Computed[I64].New(() => {
+	let cyclic = Computed.New(() => {
 		match holder.Get(0) {
 			.Some(c) => c.Get() + 1
 			.None => 0
@@ -489,14 +463,13 @@ fun TestCycleProtection(t: ^testing.Test) {
 fun TestChildScopeEarlyDisposeAndCreateRoot(t: ^testing.Test) {
 	let baseEffects = ActiveEffectCount()
 	let baseScopes = ActiveScopeCount()
-	let sig = CreateSignal(1)
+	let sig = Signal.New(1)
 	let item1Runs = NewCounter()
 	let item2Runs = NewCounter()
 	let log = NewLog()
 	let item1Box = box ScopeBox{ scope: .None }
 
 	let root = CreateRoot((r) => {
-
 		let s1 = Scope.New()
 		s1.Run(() => {
 			OnCleanup(() => log.items.Push("item1-clean"))
@@ -548,14 +521,14 @@ fun TestChildScopeEarlyDisposeAndCreateRoot(t: ^testing.Test) {
 @Test
 fun TestDeepDiamondAndComputedDynamicBranch(t: ^testing.Test) {
 	let baseEffects = ActiveEffectCount()
-	let a = CreateSignal(1)
+	let a = Signal.New(1)
 	let dRuns = NewCounter()
 
-	let b1 = Computed[I64].New(() => a.Get() + 1)
-	let b2 = Computed[I64].New(() => b1.Get() * 2)
-	let c1 = Computed[I64].New(() => a.Get() + 10)
-	let c2 = Computed[I64].New(() => c1.Get() * 3)
-	let d = Computed[I64].New(() => {
+	let b1 = Computed.New(() => a.Get() + 1)
+	let b2 = Computed.New(() => b1.Get() * 2)
+	let c1 = Computed.New(() => a.Get() + 10)
+	let c2 = Computed.New(() => c1.Get() * 3)
+	let d = Computed.New(() => {
 		dRuns.n += 1
 		b2.Get() + c2.Get()
 	})
@@ -568,11 +541,11 @@ fun TestDeepDiamondAndComputedDynamicBranch(t: ^testing.Test) {
 	t.Equal(dRuns.n, 2)
 
 	// Computed dynamic branch switching.
-	let cond = CreateSignal(true)
-	let x = CreateSignal(10)
-	let y = CreateSignal(20)
+	let cond = Signal.New(true)
+	let x = Signal.New(10)
+	let y = Signal.New(20)
 	let branchRuns = NewCounter()
-	let branch = Computed[I64].New(() => {
+	let branch = Computed.New(() => {
 		branchRuns.n += 1
 		if cond.Get() {
 			x.Get()

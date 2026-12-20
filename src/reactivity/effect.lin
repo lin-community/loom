@@ -80,7 +80,6 @@ pub fun Effect(fn: () -> Unit) -> EffectHandle {
 	}
 
 	let execute = () => {
-
 		if node.disposed { return }
 		// Clean up child scopes, nested effects, and OnCleanup callbacks
 		// from the previous run before re-executing.
