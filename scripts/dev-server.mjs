@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Zero-dependency development server for Loom apps.
 // Serves static files, injects SSE live-reload into HTML responses, and watches
-// `.lin` files to automatically run `lin build --target js-web`.
+// `.lin` files to automatically run `lin build --target js-none`.
 
 import http from 'node:http';
 import fs from 'node:fs';
@@ -126,7 +126,7 @@ export function startDevServer(options = {}) {
 			return;
 		}
 		building = true;
-		const args = ['build', '--target', 'js-web', '-o', out];
+		const args = ['build', '--target', 'js-none', '-o', out];
 		const child = spawn(linBin, args, {
 			cwd: entry,
 			stdio: 'pipe',

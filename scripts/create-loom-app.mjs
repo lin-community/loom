@@ -100,6 +100,6 @@ if (isDirectRun) {
 	console.log('Next steps:');
 	console.log(`  cd ${res.targetDir}`);
 	console.log('  lin test --no-cache');
-	console.log(`  lin build --target js-web -o dist/${res.pkgName}.mjs`);
+	console.log(`  lin build --target js-none -o dist/${res.pkgName}.mjs`);
 	console.log(`  node ${path.join(LOOM_REPO_ROOT, 'scripts', 'dev-server.mjs')} --root . --entry . --out dist/${res.pkgName}.mjs --port 5173`);
 }
