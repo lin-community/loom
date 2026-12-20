@@ -16,6 +16,7 @@ const MIME_TYPES = {
 	'.js': 'application/javascript; charset=utf-8',
 	'.css': 'text/css; charset=utf-8',
 	'.json': 'application/json; charset=utf-8',
+	'.map': 'application/json; charset=utf-8',
 	'.svg': 'image/svg+xml',
 	'.png': 'image/png',
 	'.jpg': 'image/jpeg',
@@ -47,6 +48,7 @@ export function parseArgs(argv) {
 		lin: process.env.LIN_BIN || 'lin',
 		watch: true,
 		buildOnStart: false,
+		sourcemap: true,
 	};
 
 	for (let i = 0; i < argv.length; i += 1) {
@@ -65,6 +67,8 @@ export function parseArgs(argv) {
 			opts.lin = argv[++i];
 		} else if (arg === '--no-watch') {
 			opts.watch = false;
+		} else if (arg === '--no-sourcemap') {
+			opts.sourcemap = false;
 		} else if (arg === '--build') {
 			opts.buildOnStart = true;
 		}
@@ -84,6 +88,7 @@ export function startDevServer(options = {}) {
 	const out = options.out || '';
 	const linBin = options.lin || process.env.LIN_BIN || 'lin';
 	const enableWatch = options.watch !== false;
+	const enableSourcemap = options.sourcemap !== false;
 
 	const sseClients = new Set();
 	let building = false;
@@ -126,7 +131,11 @@ export function startDevServer(options = {}) {
 			return;
 		}
 		building = true;
-		const args = ['build', '--target', 'js-none', '-o', out];
+		const args = ['build', '--target', 'js-none'];
+		if (enableSourcemap) {
+			args.push('--sourcemap');
+		}
+		args.push('-o', out);
 		const child = spawn(linBin, args, {
 			cwd: entry,
 			stdio: 'pipe',

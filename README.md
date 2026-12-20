@@ -67,8 +67,12 @@ lin check --deny-warnings
 lin test --no-cache
 lin build --target js-none -o .lin/loom.mjs
 
-# Start the zero-dependency dev server with SSE live reload
+# Start the zero-dependency dev server with SSE live reload & Source Maps (enabled by default; pass --no-sourcemap to disable)
 node scripts/dev-server.mjs --root examples/todomvc --entry examples/todomvc --out dist/todomvc.mjs --port 5173
+
+# Build with Source Map v3 (.mjs.map with embedded sourcesContent) for browser DevTools .lin breakpoint debugging
+# (or set `sourcemap = true` under `[package]` in lin.toml)
+lin build --target js-none --sourcemap -o .lin/loom.mjs
 ```
 
 ### TodoMVC Example
@@ -119,8 +123,12 @@ lin check --deny-warnings
 lin test --no-cache
 lin build --target js-none -o .lin/loom.mjs
 
-# 启动零依赖开发服务器（支持 SSE 自动刷新）
+# 启动零依赖开发服务器（默认开启 SSE 自动刷新与 --sourcemap 源码映射，可传 --no-sourcemap 关闭）
 node scripts/dev-server.mjs --root examples/todomvc --entry examples/todomvc --out dist/todomvc.mjs --port 5173
+
+# 开启 Source Map v3（产出内嵌 sourcesContent 的 .mjs.map，支持浏览器 DevTools 直接对 .lin 源码打断点）
+# （也可在 lin.toml 的 [package] 下配置 `sourcemap = true`）
+lin build --target js-none --sourcemap -o .lin/loom.mjs
 ```
 
 ### TodoMVC 综合示例
