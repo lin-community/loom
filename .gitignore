@@ -12,7 +12,6 @@ dist/
 *.wasm
 *.mjs
 *.mjs.map
-!bridge/*.mjs
 !scripts/*.mjs
 !examples/todomvc/e2e.mjs
 !examples/showcase/e2e.mjs
