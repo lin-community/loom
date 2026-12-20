@@ -1,0 +1,69 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.strings
+import std.testing
+import loom
+import loom.reactivity
+import web
+import web.dom
+
+@Test
+fun TestStarterAppSfcLifecycle(t: ^testing.Test) {
+	web.Reset()
+	loom.ResetStyles()
+	let baseEffects = reactivity.ActiveEffectCount()
+	let baseScopes = reactivity.ActiveScopeCount()
+	let baseListeners = dom.ActiveListenerCount()
+
+	// SSR RenderToString
+	let html = loom.RenderToString(App)
+	t.Assert(html.Contains("Loom Starter"))
+	t.Assert(html.Contains("Learn Lin + Loom"))
+	t.Equal(loom.ActiveStyleCount(), 0)
+	t.Equal(reactivity.ActiveEffectCount(), baseEffects)
+	t.Equal(dom.ActiveListenerCount(), baseListeners)
+
+	// Mount & interactive SFC flow
+	let handle = loom.Mount(dom.DocumentBody(), App)
+	t.Equal(loom.ActiveStyleCount(), 1)
+
+	let input = dom.QuerySelector("#note-input")
+	let addBtn = dom.QuerySelector("#add-btn")
+	let clearBtn = dom.QuerySelector("#clear-btn")
+	let countEl = dom.QuerySelector("#note-count")
+	t.Assert(input != .None)
+	t.Assert(addBtn != .None)
+	t.Assert(clearBtn != .None)
+	t.Assert(countEl != .None)
+
+	if let .Some(c) = countEl {
+		t.Equal(dom.GetText(c), "Total notes: 1")
+	}
+
+	if let .Some(inp) = input {
+		dom.DispatchInput(inp, "Build with SFC")
+	}
+	if let .Some(btn) = addBtn {
+		dom.DispatchClick(btn)
+	}
+	if let .Some(c) = countEl {
+		t.Equal(dom.GetText(c), "Total notes: 2")
+	}
+
+	// Clear switches v-if / v-else branch to #empty-hint
+	if let .Some(clr) = clearBtn {
+		dom.DispatchClick(clr)
+	}
+	t.Assert(dom.QuerySelector("#empty-hint") != .None)
+	t.Equal(dom.QuerySelector("#note-list"), .None)
+	if let .Some(c) = countEl {
+		t.Assert(dom.HasClass(c, "empty"))
+	}
+
+	// Unmount cleans up all Effects, Scopes, listeners, and scoped <style>
+	handle.Unmount()
+	t.Equal(loom.ActiveStyleCount(), 0)
+	t.Equal(reactivity.ActiveEffectCount(), baseEffects)
+	t.Equal(reactivity.ActiveScopeCount(), baseScopes)
+	t.Equal(dom.ActiveListenerCount(), baseListeners)
+}

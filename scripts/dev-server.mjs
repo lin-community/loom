@@ -7,6 +7,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { compileDirectory } from './loomc.mjs';
 
 const MIME_TYPES = {
 	'.html': 'text/html; charset=utf-8',
@@ -101,6 +102,20 @@ export function startDevServer(options = {}) {
 		}
 	}
 
+	function compileSfcFiles(reason) {
+		try {
+			const compiled = compileDirectory(entry);
+			if (compiled.length > 0) {
+				console.log(`[loom-dev] compiled ${compiled.length} .loom SFC(s) (${reason})`);
+			}
+			return true;
+		} catch (err) {
+			console.error(`[loom-dev] loomc error (${reason}): ${err.message}`);
+			broadcast('error', { message: err.message });
+			return false;
+		}
+	}
+
 	function triggerBuild(reason) {
 		if (!out) {
 			broadcast('reload', { reason, ts: Date.now() });
@@ -150,10 +165,19 @@ export function startDevServer(options = {}) {
 				if (normalized.includes('.lin/') || normalized.includes('node_modules/') || normalized.includes('dist/')) {
 					return;
 				}
-				if (normalized.endsWith('.lin') || normalized.endsWith('.html') || normalized.endsWith('.css')) {
+				if (
+					normalized.endsWith('.loom') ||
+					normalized.endsWith('.lin') ||
+					normalized.endsWith('.html') ||
+					normalized.endsWith('.css')
+				) {
 					clearTimeout(debounceTimer);
 					debounceTimer = setTimeout(() => {
-						if (normalized.endsWith('.lin')) {
+						if (normalized.endsWith('.loom')) {
+							if (compileSfcFiles(normalized)) {
+								triggerBuild(normalized);
+							}
+						} else if (normalized.endsWith('.lin')) {
 							triggerBuild(normalized);
 						} else {
 							broadcast('reload', { reason: normalized, ts: Date.now() });
@@ -245,8 +269,12 @@ export function startDevServer(options = {}) {
 		}
 	}
 
-	if (options.buildOnStart && out) {
-		triggerBuild('startup');
+	if (options.buildOnStart) {
+		if (compileSfcFiles('startup') && out) {
+			triggerBuild('startup');
+		}
+	} else {
+		compileSfcFiles('startup');
 	}
 
 	return new Promise((resolve, reject) => {

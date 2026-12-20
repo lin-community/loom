@@ -1,0 +1,67 @@
+<script>
+import std.strings
+import loom.reactivity
+
+pub struct NoteItem {
+	pub id: I64
+	pub text: String
+}
+
+struct NextIdBox {
+	val: I64
+}
+</script>
+
+<script setup name="App">
+let draft = reactivity.Signal.New("")
+var initialNotes = List[NoteItem].New()
+initialNotes.Push(NoteItem{ id: 1; text: "Learn Lin + Loom" })
+let notes = reactivity.Signal.New(initialNotes)
+let nextId = box NextIdBox{ val: 2 }
+
+let addNote = () => {
+	let text = draft.Peek().Trim()
+	if text == "" { return }
+	let id = nextId.val
+	nextId.val += 1
+	notes.Update((list: List[NoteItem]) => {
+		var out = List[NoteItem].New()
+		for i in 0..list.Len() {
+			if let .Some(item) = list.Get(i) {
+				out.Push(item)
+			}
+		}
+		out.Push(NoteItem{ id: id; text: text })
+		out
+	})
+	draft.Set("")
+}
+
+let clearAll = () => {
+	notes.Set(List[NoteItem].New())
+}
+</script>
+
+<template>
+	<main id="starter-app" class="starter-shell">
+		<header class="starter-header">
+			<h1>Loom Starter</h1>
+			<p id="note-count" :class-empty="notes.Get().Len() == 0">Total notes: {{ notes.Get().Len() }}</p>
+		</header>
+		<form class="starter-form" @submit.prevent="addNote">
+			<input id="note-input" type="text" placeholder="Add a note..." v-model="draft" />
+			<button id="add-btn" type="submit" @click="addNote">Add</button>
+			<button id="clear-btn" type="button" @click="clearAll">Clear</button>
+		</form>
+		<p id="empty-hint" v-if="notes.Get().Len() == 0">No notes yet. Add one above!</p>
+		<ul id="note-list" v-else>
+			<li v-for="(item: NoteItem) in notes.Get()" :key="item.id">{{ item.text }}</li>
+		</ul>
+	</main>
+</template>
+
+<style scoped id="starter-app-css">
+.starter-shell { font-family: system-ui, sans-serif; max-width: 520px; margin: 2rem auto; }
+.starter-form { display: flex; gap: 0.5rem; margin: 1rem 0; }
+.empty { opacity: 0.6; }
+</style>

@@ -276,6 +276,16 @@ def El {
 		self
 	}
 
+	/// Registers a DOM event listener with `preventDefault` and `stopPropagation` options,
+	/// automatically cleaned up when the enclosing `Scope` disposes.
+	pub fun OnWithOptions(self, eventType: String, preventDefault: Bool, stopPropagation: Bool, handler: (dom.Event) -> Unit) -> El {
+		self.inner.ops.Push((node: dom.NodeId) => {
+			let evId = dom.ListenWithOptions(node, eventType, preventDefault, stopPropagation, handler)
+			reactivity.OnCleanup(() => dom.Unlisten(evId))
+		})
+		self
+	}
+
 	/// Registers a `"click"` listener.
 
 	pub fun OnClick(self, handler: (dom.Event) -> Unit) -> El {
