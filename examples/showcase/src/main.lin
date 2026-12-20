@@ -1,24 +1,26 @@
-//! Phase 2 Showcase app for `loom` + `web`.
+//! Phase 2 + Phase 3 Showcase app for `loom` + `web`.
 //!
 //! Covers:
-//! - `Context` / `Provide` / `UseContext` (including nested override & Portal propagation)
-//! - `HistoryRouter` (`PushState` / `ReplaceState` / `OnPopState`)
-//! - `Switch` / `MatchBranch` multi-branch control flow
-//! - `Portal` mounting to `document.body` with zero-leak unmount
-//! - `dom.ObserveResize` / `UnobserveResize`
-//! - `web.interop.CallJs`
+//! - Phase 2: `Context`/`Provide`/`UseContext`, `HistoryRouter`, `Switch`/`MatchBranch`,
+//!   `Portal`, `dom.ObserveResize`, `web.interop.CallJs`
+//! - Phase 3: `window.SetTitle`, `Router` Query + `BeforeEach` guard redirect,
+//!   `InjectScopedStyle`, `Field`/`Form` validation, `Transition`, and `Hydrate`
 
+import std.strings
 import loom
 import loom.reactivity
 import web.dom
+import web.window
 import web.interop
 
 pub struct ShowcaseApp {
 	pub themeCtx: reactivity.Context[reactivity.Signal[String]]
 	pub theme: reactivity.Signal[String]
 	pub modalOpen: reactivity.Signal[Bool]
+	pub toastOpen: reactivity.Signal[Bool]
 	pub interopResult: reactivity.Signal[String]
 	pub boxWidth: reactivity.Signal[F64]
+	pub formStatus: reactivity.Signal[String]
 	pub router: loom.Router
 }
 
@@ -27,16 +29,31 @@ pub fun CreateShowcaseApp() -> ShowcaseApp {
 	let themeCtx = reactivity.CreateContext(defaultTheme)
 	let theme = reactivity.Signal.New("light")
 	let modalOpen = reactivity.Signal.New(false)
+	let toastOpen = reactivity.Signal.New(false)
 	let interopResult = reactivity.Signal.New("idle")
 	let boxWidth = reactivity.Signal.New(0.0)
+	let formStatus = reactivity.Signal.New("idle")
 	let router = loom.CreateHistoryRouter()
+
+	// Phase 3: Navigation guard redirecting /admin -> /login?from=admin and blocking /blocked
+	_ = router.BeforeEach((to: String, from: String) => {
+		_ = from
+		if to == "/admin" { return .Some("/login?from=admin") }
+		if to == "/blocked" { return .Some("") }
+		.None
+	})
+
+	// Phase 3: Sync document.title reactively with current route path
+	_ = reactivity.Effect(() => { window.SetTitle("Loom: ${router.Path()}") })
 
 	ShowcaseApp{
 		themeCtx: themeCtx
 		theme: theme
 		modalOpen: modalOpen
+		toastOpen: toastOpen
 		interopResult: interopResult
 		boxWidth: boxWidth
+		formStatus: formStatus
 		router: router
 	}
 }
@@ -49,6 +66,13 @@ fun RenderNestedThemeBadge(ctx: reactivity.Context[reactivity.Signal[String]]) -
 		let current = reactivity.UseContext(ctx)
 		loom.Span().Id("nested-theme").DynText(() => "Nested: ${current.Get()}").Build()
 	})
+}
+
+pub fun RenderHydrateWidget(count: reactivity.Signal[I64]) -> loom.View {
+	loom.Div().Id("hydrate-widget").ChildEl(loom.Span().Id("hydrate-count").DynText(() => "Hydrated: ${count.Get()}")).ChildEl(loom.Button().Id("hydrate-inc").Type("button").Text("+1").OnClick((ev: dom.Event) => {
+		_ = ev
+		count.Update((c: I64) => c + 1)
+	})).Build()
 }
 
 pub fun RenderShowcaseView(app: ShowcaseApp) -> loom.View {
@@ -90,9 +114,40 @@ pub fun RenderShowcaseView(app: ShowcaseApp) -> loom.View {
 		app.interopResult.Set(res)
 	})).ChildEl(loom.P().Id("interop-result").DynText(() => app.interopResult.Get())).Build() }))
 
+	// Branch 3: Phase 3 Form + Query + Scoped Style + Transition
+	branches.Push(loom.MatchBranch(() => app.router.Path() == "/form", () => {
+		loom.InjectScopedStyle("form-panel-css", "#panel-form { padding: 8px; }")
+		let nameField = reactivity.CreateField("", (v: String) => {
+			if v.Trim().Len() < 3 { return .Some("Name must be at least 3 chars") }
+			.None
+		})
+		let form = reactivity.CreateForm()
+		form.Register(nameField)
+
+		loom.Section().Id("panel-form").ChildEl(loom.P().Id("query-tab").DynText(() => {
+			let tab = app.router.Query("tab") ?? "none"
+			"Tab: ${tab}"
+		})).ChildEl(loom.Input().Id("form-name").Type("text").ModelValue(nameField.ValueSignal())).ChildEl(loom.P().Id("form-error").DynText(() => {
+			if !nameField.Touched() { return "" }
+			nameField.Error() ?? ""
+		})).ChildEl(loom.Button().Id("form-submit").Type("button").Text("Submit").OnClick((ev: dom.Event) => {
+			_ = ev
+			_ = form.Submit(() => { app.formStatus.Set("submitted: ${nameField.Peek().Trim()}") })
+		})).ChildEl(loom.P().Id("form-status").DynText(() => app.formStatus.Get())).ChildEl(loom.Button().Id("toggle-toast").Type("button").Text("Toggle Toast").OnClick((ev: dom.Event) => {
+			_ = ev
+			app.toastOpen.Update((v: Bool) => !v)
+		})).Child(loom.Transition(() => app.toastOpen.Get(), "toast-enter", "toast-leave", 60i32, () => { loom.Div().Id("toast-box").Class("toast").Text("Saved!").Build() })).Build()
+	}))
+
+	// Branch 4: Phase 3 Login redirect target
+	branches.Push(loom.MatchBranch(() => app.router.Path() == "/login", () => { loom.Section().Id("panel-login").ChildEl(loom.P().Id("login-from").DynText(() => {
+		let from = app.router.Query("from") ?? "direct"
+		"Redirected from: ${from}"
+	})).Build() }))
+
 	let switchView = loom.Switch(branches, () => { loom.Section().Id("panel-fallback").ChildEl(loom.P().Id("fallback-msg").DynText(() => "Unknown route: ${app.router.Path()}")).Build() })
 
-	loom.Div().Id("showcase-app").ChildEl(loom.Header().ChildEl(loom.H1().Text("Loom Phase 2 Showcase")).ChildEl(loom.Nav().ChildEl(loom.Button().Id("nav-home").Type("button").Text("Home").OnClick((ev: dom.Event) => {
+	loom.Div().Id("showcase-app").ChildEl(loom.Header().ChildEl(loom.H1().Text("Loom Phase 2 + 3 Showcase")).ChildEl(loom.Nav().ChildEl(loom.Button().Id("nav-home").Type("button").Text("Home").OnClick((ev: dom.Event) => {
 		_ = ev
 		app.router.Navigate("/")
 	})).ChildEl(loom.Button().Id("nav-portal").Type("button").Text("Portal").OnClick((ev: dom.Event) => {
@@ -101,6 +156,12 @@ pub fun RenderShowcaseView(app: ShowcaseApp) -> loom.View {
 	})).ChildEl(loom.Button().Id("nav-interop").Type("button").Text("Interop").OnClick((ev: dom.Event) => {
 		_ = ev
 		app.router.Navigate("/interop")
+	})).ChildEl(loom.Button().Id("nav-form").Type("button").Text("Form").OnClick((ev: dom.Event) => {
+		_ = ev
+		app.router.Navigate("/form?tab=profile")
+	})).ChildEl(loom.Button().Id("nav-admin").Type("button").Text("Admin").OnClick((ev: dom.Event) => {
+		_ = ev
+		app.router.Navigate("/admin")
 	})).ChildEl(loom.Button().Id("theme-toggle").Type("button").Text("Toggle Theme").OnClick((ev: dom.Event) => {
 		_ = ev
 		app.theme.Update((t: String) => {
@@ -121,6 +182,15 @@ pub fun MountShowcaseApp(container: dom.NodeId) -> loom.MountHandle {
 pub fun Mount() -> I32 {
 	let container = dom.QuerySelector("#app") ?? dom.DocumentBody()
 	_ = MountShowcaseApp(container)
+	0i32
+}
+
+@Export("HydrateDemo")
+pub fun HydrateDemo() -> I32 {
+	if let .Some(hydrateRoot) = dom.QuerySelector("#hydrate-root") {
+		let count = reactivity.Signal.New(0)
+		_ = loom.Hydrate(hydrateRoot, () => RenderHydrateWidget(count))
+	}
 	0i32
 }
 

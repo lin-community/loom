@@ -2,7 +2,17 @@
 //! and `For` (true keyed list reconciliation with LIS minimal DOM moves and NodeId/Scope reuse).
 
 import web.dom
+import web.window
 import loom.reactivity
+
+fun ClaimOrCreateAnchor(parent: dom.NodeId, marker: String, anchor: dom.NodeId) -> dom.NodeId {
+	if let .Some(existing) = PeekHydrateComment(parent, marker) {
+		return existing
+	}
+	let c = dom.CreateComment(marker)
+	InsertNode(parent, c, anchor)
+	c
+}
 
 fun NewChildScope(ownerScope: ?reactivity.Scope) -> reactivity.Scope {
 	match ownerScope {
@@ -39,8 +49,7 @@ fun DisposeShowBranch(st: ^ShowState) {
 pub fun Show(cond: () -> Bool, render: () -> View, fallback: () -> View) -> View {
 	View.New((parent: dom.NodeId, anchor: dom.NodeId) => {
 		let ownerScope = reactivity.CurrentScope()
-		let endAnchor = dom.CreateComment("show")
-		InsertNode(parent, endAnchor, anchor)
+		let endAnchor = ClaimOrCreateAnchor(parent, "show", anchor)
 
 		let st = box ShowState{
 			initialized: false
@@ -75,6 +84,8 @@ pub fun Show(cond: () -> Bool, render: () -> View, fallback: () -> View) -> View
 				st.branchNodes = mounted
 			})
 		})
+
+		AdvancePastHydrateNode(parent, endAnchor)
 
 		var out = List[dom.NodeId].New()
 		out.Push(endAnchor)
@@ -128,8 +139,7 @@ fun DisposeSwitchBranch(st: ^SwitchState) {
 pub fun Switch(branches: List[SwitchBranch], fallback: () -> View) -> View {
 	View.New((parent: dom.NodeId, anchor: dom.NodeId) => {
 		let ownerScope = reactivity.CurrentScope()
-		let endAnchor = dom.CreateComment("switch")
-		InsertNode(parent, endAnchor, anchor)
+		let endAnchor = ClaimOrCreateAnchor(parent, "switch", anchor)
 
 		let st = box SwitchState{
 			activeIndex: -2
@@ -173,6 +183,8 @@ pub fun Switch(branches: List[SwitchBranch], fallback: () -> View) -> View {
 			})
 		})
 
+		AdvancePastHydrateNode(parent, endAnchor)
+
 		var out = List[dom.NodeId].New()
 		out.Push(endAnchor)
 		out
@@ -182,6 +194,130 @@ pub fun Switch(branches: List[SwitchBranch], fallback: () -> View) -> View {
 /// Convenience `Switch` without a fallback branch.
 pub fun SwitchWhen(branches: List[SwitchBranch]) -> View {
 	Switch(branches, () => Empty())
+}
+
+// ============================================================================
+// `Transition` — Enter/Leave CSS Class Transitions with Timer & Scope Cleanup
+// ============================================================================
+
+struct TransitionState {
+	mounted: Bool
+	leaving: Bool
+	hasScope: Bool
+	branchScope: reactivity.Scope
+	branchNodes: List[dom.NodeId]
+	leaveTimer: window.TimerId
+}
+
+fun CancelTransitionTimer(st: ^TransitionState) {
+	if st.leaveTimer.IsValid() {
+		window.ClearTimeout(st.leaveTimer)
+		st.leaveTimer = window.TimerId.Invalid()
+	}
+}
+
+fun DisposeTransitionBranch(st: ^TransitionState) {
+	CancelTransitionTimer(st)
+	st.mounted = false
+	st.leaving = false
+	if st.hasScope {
+		st.hasScope = false
+		st.branchScope.Dispose()
+	}
+	for i in 0..st.branchNodes.Len() {
+		if let .Some(n) = st.branchNodes.Get(i) {
+			dom.RemoveNode(n)
+		}
+	}
+	st.branchNodes.Clear()
+}
+
+fun ApplyClassToElements(nodes: List[dom.NodeId], cls: String, add: Bool) {
+	if cls == "" { return }
+	for i in 0..nodes.Len() {
+		if let .Some(n) = nodes.Get(i) {
+			if dom.NodeKind(n) == "element" {
+				if add {
+					dom.AddClass(n, cls)
+				} else {
+					dom.RemoveClass(n, cls)
+				}
+			}
+		}
+	}
+}
+
+/// Animated conditional view anchored by a Comment node.
+/// - On enter (`cond() == true`): mounts `render()` and adds `enterClass`.
+///   If currently leaving, cancels the pending leave timer and swaps back to `enterClass` without rebuilding.
+/// - On leave (`cond() == false`): swaps `enterClass` -> `leaveClass` and disposes
+///   the subtree `Scope` and DOM nodes after `durationMs` via `window.SetTimeout`.
+/// - On outer `Scope` disposal: cancels any pending timer and disposes cleanly (zero leaks).
+pub fun Transition(cond: () -> Bool, enterClass: String, leaveClass: String, durationMs: I32, render: () -> View) -> View {
+	View.New((parent: dom.NodeId, anchor: dom.NodeId) => {
+		let ownerScope = reactivity.CurrentScope()
+		let endAnchor = ClaimOrCreateAnchor(parent, "transition", anchor)
+
+		let st = box TransitionState{
+			mounted: false
+			leaving: false
+			hasScope: false
+			branchScope: reactivity.Scope.NewDetached()
+			branchNodes: List[dom.NodeId].New()
+			leaveTimer: window.TimerId.Invalid()
+		}
+		st.branchScope.Dispose()
+
+		reactivity.OnCleanup(() => { DisposeTransitionBranch(st) })
+
+		_ = reactivity.Effect(() => {
+			let next = cond()
+			reactivity.Untrack(() => {
+				if next {
+					if st.mounted {
+						if st.leaving {
+							CancelTransitionTimer(st)
+							st.leaving = false
+							ApplyClassToElements(st.branchNodes, leaveClass, false)
+							ApplyClassToElements(st.branchNodes, enterClass, true)
+						}
+						return
+					}
+					let childScope = NewChildScope(ownerScope)
+					st.branchScope = childScope
+					st.hasScope = true
+					let view = childScope.Run(render)
+					let mounted = childScope.Run(() => view.MountInto(parent, endAnchor))
+					st.branchNodes = mounted
+					st.mounted = true
+					st.leaving = false
+					ApplyClassToElements(st.branchNodes, leaveClass, false)
+					ApplyClassToElements(st.branchNodes, enterClass, true)
+				} else {
+					if !st.mounted || st.leaving { return }
+					st.leaving = true
+					ApplyClassToElements(st.branchNodes, enterClass, false)
+					ApplyClassToElements(st.branchNodes, leaveClass, true)
+					if durationMs <= 0i32 {
+						DisposeTransitionBranch(st)
+					} else {
+						st.leaveTimer = window.SetTimeout(durationMs, () => {
+							st.leaveTimer = window.TimerId.Invalid()
+							if st.leaving {
+								DisposeTransitionBranch(st)
+							}
+						})
+					}
+				}
+			})
+		})
+
+		AdvancePastHydrateNode(parent, endAnchor)
+
+		var out = List[dom.NodeId].New()
+		out.Push(endAnchor)
+		out
+	})
 }
 
 // ============================================================================
@@ -439,8 +575,7 @@ fun IsAlreadyBefore(nodes: List[dom.NodeId], nextAnchor: dom.NodeId) -> Bool {
 pub fun For[T](items: () -> List[T], keyFn: (T) -> String, render: (T) -> View) -> View {
 	View.New((parent: dom.NodeId, anchor: dom.NodeId) => {
 		let ownerScope = reactivity.CurrentScope()
-		let endAnchor = dom.CreateComment("for")
-		InsertNode(parent, endAnchor, anchor)
+		let endAnchor = ClaimOrCreateAnchor(parent, "for", anchor)
 
 		let st = box ForState[T]{ entries: List[^KeyedEntry[T]].New() }
 
@@ -559,6 +694,8 @@ pub fun For[T](items: () -> List[T], keyFn: (T) -> String, render: (T) -> View) 
 				st.entries = newEntries
 			})
 		})
+
+		AdvancePastHydrateNode(parent, endAnchor)
 
 		var out = List[dom.NodeId].New()
 		out.Push(endAnchor)

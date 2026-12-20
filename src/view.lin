@@ -48,8 +48,16 @@ pub fun Empty() -> View {
 /// Creates a static text node view.
 pub fun Text(text: String) -> View {
 	View.New((parent: dom.NodeId, anchor: dom.NodeId) => {
-		let node = dom.CreateText(text)
-		InsertNode(parent, node, anchor)
+		var node = dom.NodeId.Invalid()
+		if let .Some(existing) = TryClaimHydrateText(parent) {
+			node = existing
+			if dom.GetText(node) != text {
+				dom.SetText(node, text)
+			}
+		} else {
+			node = dom.CreateText(text)
+			InsertNode(parent, node, anchor)
+		}
 		var out = List[dom.NodeId].New()
 		out.Push(node)
 		out
@@ -59,9 +67,19 @@ pub fun Text(text: String) -> View {
 /// Creates a reactive text node view that updates in-place whenever its dependencies change.
 pub fun DynText(fn: () -> String) -> View {
 	View.New((parent: dom.NodeId, anchor: dom.NodeId) => {
-		let node = dom.CreateText("")
-		InsertNode(parent, node, anchor)
-		_ = reactivity.Effect(() => { dom.SetText(node, fn()) })
+		var node = dom.NodeId.Invalid()
+		if let .Some(existing) = TryClaimHydrateText(parent) {
+			node = existing
+		} else {
+			node = dom.CreateText("")
+			InsertNode(parent, node, anchor)
+		}
+		_ = reactivity.Effect(() => {
+			let next = fn()
+			if dom.GetText(node) != next {
+				dom.SetText(node, next)
+			}
+		})
 		var out = List[dom.NodeId].New()
 		out.Push(node)
 		out

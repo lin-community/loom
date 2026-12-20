@@ -31,11 +31,21 @@ def El {
 	pub fun Build(self) -> View {
 		let data = self.inner
 		View.New((parent: dom.NodeId, anchor: dom.NodeId) => {
-			let node = dom.CreateElement(data.tag)
+			var node = dom.NodeId.Invalid()
+			var hydrated = false
+			if let .Some(existing) = TryClaimHydrateElement(parent, data.tag) {
+				node = existing
+				hydrated = true
+			} else {
+				node = dom.CreateElement(data.tag)
+			}
 			for i in 0..data.ops.Len() {
 				if let .Some(op) = data.ops.Get(i) {
 					op(node)
 				}
+			}
+			if hydrated {
+				PushHydrateFrame(node)
 			}
 			let noAnchor = dom.NodeId.Invalid()
 			for j in 0..data.children.Len() {
@@ -43,7 +53,11 @@ def El {
 					_ = child.MountInto(node, noAnchor)
 				}
 			}
-			InsertNode(parent, node, anchor)
+			if hydrated {
+				PopHydrateFrame()
+			} else {
+				InsertNode(parent, node, anchor)
+			}
 			var out = List[dom.NodeId].New()
 			out.Push(node)
 			out

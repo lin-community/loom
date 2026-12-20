@@ -113,7 +113,23 @@ async function run() {
     // Confirm dev-server.mjs injected live-reload snippet
     assert.equal(await page.evaluate(() => Boolean(window.__loomLiveReloadConnected)), true)
 
-    // 2. Context + nested override + Switch(Home)
+    // 2. Phase 3 SSR Hydrate: verify EXACT pre-rendered DOM element reuse (===) and live interactivity!
+    const hydrateIdentity = await page.evaluate(() => ({
+      widgetSame: document.getElementById('hydrate-widget') === window.__preHydrateWidget,
+      countSame: document.getElementById('hydrate-count') === window.__preHydrateCount,
+      incSame: document.getElementById('hydrate-inc') === window.__preHydrateInc
+    }))
+    assert.deepEqual(hydrateIdentity, { widgetSame: true, countSame: true, incSame: true })
+    assert.equal(await page.locator('#hydrate-count').textContent(), 'Hydrated: 0')
+    await page.click('#hydrate-inc')
+    assert.equal(await page.locator('#hydrate-count').textContent(), 'Hydrated: 1')
+    assert.equal(
+      await page.evaluate(() => document.getElementById('hydrate-count') === window.__preHydrateCount),
+      true,
+      'Hydrated text update must keep exact same DOM element reference'
+    )
+
+    // 3. Phase 2 Context + nested override + Switch(Home)
     assert.equal(await page.locator('#outer-theme').textContent(), 'Outer: light')
     assert.equal(await page.locator('#nested-theme').textContent(), 'Nested: accent')
 
@@ -125,16 +141,17 @@ async function run() {
     assert.equal(homeStats.popStateListeners, 1)
     assert.equal(homeStats.resizeObservers, 1)
 
-    // 3. HistoryRouter navigation -> /portal + ResizeObserver cleanup
+    // 4. HistoryRouter navigation -> /portal + document.title + ResizeObserver cleanup
     await page.click('#nav-portal')
     assert.equal(await page.evaluate(() => window.location.pathname), '/portal')
+    assert.equal(await page.title(), 'Loom: /portal')
     assert.equal(await page.locator('#panel-home').count(), 0)
     assert.equal(await page.locator('#panel-portal').count(), 1)
     assert.equal(await page.evaluate(() => window.__linBridge.stats().resizeObservers), 0)
 
     const preModalListeners = await page.evaluate(() => window.__linBridge.stats().listeners)
 
-    // 4. Portal renders directly into document.body and inherits Context ("dark")!
+    // 5. Portal renders directly into document.body and inherits Context ("dark")!
     await page.click('#toggle-modal')
     await page.waitForSelector('#portal-modal')
     const portalParentTag = await page.evaluate(() => {
@@ -150,11 +167,50 @@ async function run() {
     const postModalListeners = await page.evaluate(() => window.__linBridge.stats().listeners)
     assert.equal(postModalListeners, preModalListeners, 'Portal unmount must release all listeners')
 
-    // 5. Switch -> /interop & web.interop.CallJs round-trip
+    // 6. Switch -> /interop & web.interop.CallJs round-trip
     await page.click('#nav-interop')
     assert.equal(await page.evaluate(() => window.location.pathname), '/interop')
     await page.click('#interop-btn')
     assert.equal(await page.locator('#interop-result').textContent(), 'Hello from JS, Loom!')
+
+    // 7. Phase 3: /form?tab=profile -> Query + InjectScopedStyle + Form validation + Transition
+    await page.click('#nav-form')
+    assert.equal(await page.title(), 'Loom: /form')
+    assert.equal(await page.locator('#query-tab').textContent(), 'Tab: profile')
+    assert.equal(
+      await page.evaluate(() => Boolean(document.head.querySelector('style[data-loom-style="form-panel-css"]'))),
+      true,
+      'InjectScopedStyle must inject <style> into document.head'
+    )
+
+    // Form validation: empty submit blocked -> error shown -> valid input clears & submits
+    await page.click('#form-submit')
+    assert.equal(await page.locator('#form-error').textContent(), 'Name must be at least 3 chars')
+    assert.equal(await page.locator('#form-status').textContent(), 'idle')
+    await page.fill('#form-name', 'Loom')
+    assert.equal(await page.locator('#form-error').textContent(), '')
+    await page.click('#form-submit')
+    assert.equal(await page.locator('#form-status').textContent(), 'submitted: Loom')
+
+    // Transition: enter adds toast-enter, leave switches to toast-leave, unmounts after durationMs
+    await page.click('#toggle-toast')
+    await page.waitForSelector('#toast-box.toast-enter')
+    await page.click('#toggle-toast')
+    await page.waitForSelector('#toast-box.toast-leave')
+    await page.waitForFunction(() => !document.getElementById('toast-box'))
+    assert.equal(await page.evaluate(() => window.__linBridge.stats().timers), 0)
+
+    // 8. Phase 3: Router BeforeEach guard redirects /admin -> /login?from=admin & cleans up scoped <style>!
+    await page.click('#nav-admin')
+    assert.equal(await page.evaluate(() => window.location.pathname), '/login')
+    assert.equal(await page.evaluate(() => window.location.search), '?from=admin')
+    assert.equal(await page.title(), 'Loom: /login')
+    assert.equal(await page.locator('#login-from').textContent(), 'Redirected from: admin')
+    assert.equal(
+      await page.evaluate(() => Boolean(document.head.querySelector('style[data-loom-style="form-panel-css"]'))),
+      false,
+      'InjectScopedStyle must remove <style> from document.head on route exit'
+    )
 
     assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('\n')}`)
     assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join('\n')}`)
@@ -166,11 +222,13 @@ async function run() {
           ok: true,
           devServerUrl: devServer.url,
           sseConnected: true,
+          hydrateReusedDom: true,
           browser: executablePath,
           preModalListeners,
           postModalListeners,
           popStateListeners: finalStats.popStateListeners,
-          resizeObservers: finalStats.resizeObservers
+          resizeObservers: finalStats.resizeObservers,
+          timers: finalStats.timers
         },
         null,
         2

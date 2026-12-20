@@ -1,7 +1,9 @@
-//! Lightweight Hash and History router with reactive current path and `:param` matching.
+//! Lightweight Hash and History router with reactive current path, query parsing,
+//! `:param` matching, and `BeforeEach` navigation guards.
 
 import std.strings
 import web.dom
+import web.url
 import web.window
 import loom.reactivity
 
@@ -25,21 +27,36 @@ def RouteMatch {
 	}
 }
 
-/// Normalizes a hash or pathname into a canonical path starting with `"/"`.
-/// Examples: `""` -> `"/"`, `"#"` -> `"/"`, `"#/active"` -> `"/active"`, `"/all/"` -> `"/all"`.
+/// Normalizes a hash or pathname (stripping any `?query`) into a canonical path starting with `"/"`.
+/// Examples: `""` -> `"/"`, `"#"` -> `"/"`, `"#/active?tab=1"` -> `"/active"`, `"/all/"` -> `"/all"`.
 pub fun NormalizeRoutePath(raw: String) -> String {
 	var s = raw.Trim()
 	if s.Len() > 0 && s.Slice(0, 1) == "#" {
 		s = s.Slice(1, s.Len())
 	}
-	if s == "" || s == "/" { return "/" }
-	if s.Slice(0, 1) != "/" {
-		s = "/" + s
+	let parts = url.SplitPathAndQuery(s)
+	var p = parts.path.Trim()
+	if p == "" || p == "/" { return "/" }
+	if p.Slice(0, 1) != "/" {
+		p = "/" + p
 	}
-	for s.Len() > 1 && s.Slice(s.Len() - 1, s.Len()) == "/" {
-		s = s.Slice(0, s.Len() - 1)
+	for p.Len() > 1 && p.Slice(p.Len() - 1, p.Len()) == "/" {
+		p = p.Slice(0, p.Len() - 1)
 	}
-	s
+	p
+}
+
+/// Normalizes a full route string while preserving any `?query` component.
+/// Examples: `"#/users/7?tab=posts"` -> `"/users/7?tab=posts"`, `""` -> `"/"`.
+pub fun NormalizeFullPath(raw: String) -> String {
+	var s = raw.Trim()
+	if s.Len() > 0 && s.Slice(0, 1) == "#" {
+		s = s.Slice(1, s.Len())
+	}
+	let parts = url.SplitPathAndQuery(s)
+	let normPath = NormalizeRoutePath(parts.path)
+	if parts.query != "" { return "${normPath}?${parts.query}" }
+	normPath
 }
 
 fun SplitRouteSegments(path: String) -> List[String] {
@@ -58,7 +75,7 @@ fun SplitRouteSegments(path: String) -> List[String] {
 	segs
 }
 
-/// Matches `pattern` (e.g. `"/active"`, `"/users/:id"`, `"*"`) against `path`.
+/// Matches `pattern` (e.g. `"/active"`, `"/users/:id"`, `"*"`) against `path` (ignoring `?query`).
 pub fun MatchRoute(pattern: String, path: String) -> RouteMatch {
 	let normPath = NormalizeRoutePath(path)
 	var params = Map[String, String].New()
@@ -96,15 +113,68 @@ pub fun MatchRoute(pattern: String, path: String) -> RouteMatch {
 	RouteMatch{ matched: true; path: normPath; params: params }
 }
 
+struct RouteGuardEntry {
+	id: I64
+	active: Bool
+	guard: (String, String) -> ?String
+}
+
 struct RouterData {
 	mode: RouteMode
-	pathSig: reactivity.Signal[String]
+	fullPathSig: reactivity.Signal[String]
 	hashListener: dom.EventId
 	popStateListener: dom.EventId
+	nextGuardId: I64
+	guards: List[^RouteGuardEntry]
 	disposed: Bool
 }
 
-/// Reactive client-side router supporting Hash (`#/path`) and History (`/path`) modes.
+fun ResolveGuards(data: ^RouterData, targetRaw: String, fromFullPath: String) -> ?String {
+	var currentTarget = NormalizeFullPath(targetRaw)
+	var redirects = 0
+	for redirects < 8 {
+		var redirected = false
+		for i in 0..data.guards.Len() {
+			if let .Some(entry) = data.guards.Get(i) {
+				if !entry.active { continue }
+				let guardFn = entry.guard
+				match guardFn(currentTarget, fromFullPath) {
+					.None => {}
+					.Some(res) => {
+						if res == "" { return .None }
+						let nextTarget = NormalizeFullPath(res)
+						if nextTarget != currentTarget {
+							currentTarget = nextTarget
+							redirected = true
+							break
+						}
+					}
+				}
+			}
+		}
+		if !redirected { return .Some(currentTarget) }
+		redirects += 1
+	}
+	.Some(currentTarget)
+}
+
+fun ApplyBrowserLocation(mode: RouteMode, fullPath: String, replace: Bool) {
+	match mode {
+		.Hash => {
+			window.SetHash("#" + fullPath)
+		}
+		.History => {
+			if replace {
+				window.ReplaceState(fullPath)
+			} else {
+				window.PushState(fullPath)
+			}
+		}
+	}
+}
+
+/// Reactive client-side router supporting Hash (`#/path`) and History (`/path`) modes,
+/// URL query parameters, and `BeforeEach` navigation guards.
 pub struct Router {
 	inner: ^RouterData
 }
@@ -113,19 +183,33 @@ def Router {
 	/// Creates a Hash-mode router synchronized with `window.GetHash()` and `window.OnHashChange`.
 	/// If created inside an active `reactivity.Scope`, automatically unsubscribes on scope disposal.
 	pub fun Hash() -> Router {
-		let initial = NormalizeRoutePath(window.GetHash())
+		let initial = NormalizeFullPath(window.GetHash())
 		let sig = reactivity.Signal.New(initial)
 		let data = box RouterData{
 			mode: .Hash
-			pathSig: sig
+			fullPathSig: sig
 			hashListener: dom.EventId.Invalid()
 			popStateListener: dom.EventId.Invalid()
+			nextGuardId: 1
+			guards: List[^RouteGuardEntry].New()
 			disposed: false
 		}
 		let listenerId = window.OnHashChange((newHash: String) => {
-			let norm = NormalizeRoutePath(newHash)
-			if data.pathSig.Peek() != norm {
-				data.pathSig.Set(norm)
+			let fromPath = data.fullPathSig.Peek()
+			let rawTarget = NormalizeFullPath(newHash)
+			if rawTarget == fromPath { return }
+			match ResolveGuards(data, rawTarget, fromPath) {
+				.None => {
+					window.SetHash("#" + fromPath)
+				}
+				.Some(finalPath) => {
+					if finalPath != rawTarget {
+						window.SetHash("#" + finalPath)
+					}
+					if data.fullPathSig.Peek() != finalPath {
+						data.fullPathSig.Set(finalPath)
+					}
+				}
 			}
 		})
 		data.hashListener = listenerId
@@ -138,19 +222,33 @@ def Router {
 	/// `window.PushState`, `window.ReplaceState`, and `window.OnPopState`.
 	/// If created inside an active `reactivity.Scope`, automatically unsubscribes on scope disposal.
 	pub fun History() -> Router {
-		let initial = NormalizeRoutePath(window.GetPathname())
+		let initial = NormalizeFullPath(window.GetPathname())
 		let sig = reactivity.Signal.New(initial)
 		let data = box RouterData{
 			mode: .History
-			pathSig: sig
+			fullPathSig: sig
 			hashListener: dom.EventId.Invalid()
 			popStateListener: dom.EventId.Invalid()
+			nextGuardId: 1
+			guards: List[^RouteGuardEntry].New()
 			disposed: false
 		}
 		let listenerId = window.OnPopState((newPath: String) => {
-			let norm = NormalizeRoutePath(newPath)
-			if data.pathSig.Peek() != norm {
-				data.pathSig.Set(norm)
+			let fromPath = data.fullPathSig.Peek()
+			let rawTarget = NormalizeFullPath(newPath)
+			if rawTarget == fromPath { return }
+			match ResolveGuards(data, rawTarget, fromPath) {
+				.None => {
+					window.ReplaceState(fromPath)
+				}
+				.Some(finalPath) => {
+					if finalPath != rawTarget {
+						window.ReplaceState(finalPath)
+					}
+					if data.fullPathSig.Peek() != finalPath {
+						data.fullPathSig.Set(finalPath)
+					}
+				}
 			}
 		})
 		data.popStateListener = listenerId
@@ -159,53 +257,113 @@ def Router {
 		router
 	}
 
-	/// Reactively reads the current normalized route path.
+	/// Reactively reads the current normalized full path including any `?query`.
+	pub fun FullPath(self) -> String {
+		self.inner.fullPathSig.Get()
+	}
 
+	/// Reads the current normalized full path without tracking dependencies.
+	pub fun PeekFullPath(self) -> String {
+		self.inner.fullPathSig.Peek()
+	}
+
+	/// Reactively reads the current normalized route path (with `?query` stripped).
 	pub fun Path(self) -> String {
-		self.inner.pathSig.Get()
+		url.SplitPathAndQuery(self.inner.fullPathSig.Get()).path
 	}
 
-	/// Reads the current normalized route path without tracking dependencies.
-
+	/// Reads the current normalized route path (with `?query` stripped) without tracking.
 	pub fun PeekPath(self) -> String {
-		self.inner.pathSig.Peek()
+		url.SplitPathAndQuery(self.inner.fullPathSig.Peek()).path
 	}
 
-	/// Returns the underlying `Signal[String]` for the current path.
+	/// Reactively parses and returns all URL query parameters from the current route.
+	pub fun QueryParams(self) -> Map[String, String] {
+		let parts = url.SplitPathAndQuery(self.inner.fullPathSig.Get())
+		url.ParseQuery(parts.query)
+	}
 
+	/// Reactively reads a single URL query parameter by `key`.
+	pub fun Query(self, key: String) -> ?String {
+		self.QueryParams().Get(key)
+	}
+
+	/// Returns the underlying `Signal[String]` storing the full path.
 	pub fun PathSignal(self) -> reactivity.Signal[String] {
-		self.inner.pathSig
+		self.inner.fullPathSig
 	}
 
-	/// Navigates to `path` and updates browser location (`PushState` in History mode) + reactive signal.
+	/// Registers a navigation guard `(toFullPath, fromFullPath) -> ?String`.
+	/// - Return `.None` to allow navigation.
+	/// - Return `.Some("")` to cancel navigation.
+	/// - Return `.Some("/target")` to redirect to `/target`.
+	/// Automatically removed when the currently active `Scope` disposes.
+	pub fun BeforeEach(self, guard: (String, String) -> ?String) -> I64 {
+		let id = self.inner.nextGuardId
+		self.inner.nextGuardId += 1
+		let entry = box RouteGuardEntry{ id: id; active: true; guard: guard }
+		self.inner.guards.Push(entry)
+		reactivity.OnCleanup(() => self.RemoveGuard(id))
+		id
+	}
+
+	/// Removes a previously registered navigation guard. Idempotent.
+	pub fun RemoveGuard(self, id: I64) {
+		var kept = List[^RouteGuardEntry].New()
+		for i in 0..self.inner.guards.Len() {
+			if let .Some(entry) = self.inner.guards.Get(i) {
+				if entry.id == id {
+					entry.active = false
+				} else if entry.active {
+					kept.Push(entry)
+				}
+			}
+		}
+		self.inner.guards = kept
+	}
+
+	/// Returns the number of currently active navigation guards on this router.
+	pub fun ActiveGuardCount(self) -> I64 {
+		var count = 0
+		for i in 0..self.inner.guards.Len() {
+			if let .Some(entry) = self.inner.guards.Get(i) {
+				if entry.active {
+					count += 1
+				}
+			}
+		}
+		count
+	}
+
+	/// Navigates to `path` (running `BeforeEach` guards) and updates browser location + reactive signal.
 	pub fun Navigate(self, path: String) {
-		let norm = NormalizeRoutePath(path)
-		match self.inner.mode {
-			.Hash => {
-				window.SetHash("#" + norm)
+		let fromPath = self.inner.fullPathSig.Peek()
+		match ResolveGuards(self.inner, path, fromPath) {
+			.None => {
+				return
 			}
-			.History => {
-				window.PushState(norm)
+			.Some(finalPath) => {
+				ApplyBrowserLocation(self.inner.mode, finalPath, false)
+				if self.inner.fullPathSig.Peek() != finalPath {
+					self.inner.fullPathSig.Set(finalPath)
+				}
 			}
-		}
-		if self.inner.pathSig.Peek() != norm {
-			self.inner.pathSig.Set(norm)
 		}
 	}
 
-	/// Replaces the current history entry with `path` (`ReplaceState` in History mode) + reactive signal.
+	/// Replaces the current history entry with `path` (running `BeforeEach` guards) + reactive signal.
 	pub fun Replace(self, path: String) {
-		let norm = NormalizeRoutePath(path)
-		match self.inner.mode {
-			.Hash => {
-				window.SetHash("#" + norm)
+		let fromPath = self.inner.fullPathSig.Peek()
+		match ResolveGuards(self.inner, path, fromPath) {
+			.None => {
+				return
 			}
-			.History => {
-				window.ReplaceState(norm)
+			.Some(finalPath) => {
+				ApplyBrowserLocation(self.inner.mode, finalPath, true)
+				if self.inner.fullPathSig.Peek() != finalPath {
+					self.inner.fullPathSig.Set(finalPath)
+				}
 			}
-		}
-		if self.inner.pathSig.Peek() != norm {
-			self.inner.pathSig.Set(norm)
 		}
 	}
 
@@ -221,35 +379,31 @@ def Router {
 		window.HistoryForward()
 	}
 
-	/// Reactively matches `pattern` against the current route path.
-
+	/// Reactively matches `pattern` against the current route path (ignoring `?query`).
 	pub fun Match(self, pattern: String) -> RouteMatch {
 		MatchRoute(pattern, self.Path())
 	}
 
 	/// Reactively returns true if `pattern` matches the current route path.
-
 	pub fun IsActive(self, pattern: String) -> Bool {
 		MatchRoute(pattern, self.Path()).matched
 	}
 
 	/// Reactively extracts route parameter `name` when matching `pattern`.
-
 	pub fun Param(self, pattern: String, name: String) -> ?String {
 		MatchRoute(pattern, self.Path()).Param(name)
 	}
 
 	/// Formats a navigation `href` string for `path` according to this router's mode.
-
 	pub fun HrefFor(self, path: String) -> String {
-		let norm = NormalizeRoutePath(path)
+		let norm = NormalizeFullPath(path)
 		match self.inner.mode {
 			.Hash => "#" + norm
 			.History => norm
 		}
 	}
 
-	/// Unregisters any window listeners attached by this router. Idempotent.
+	/// Unregisters any window listeners and guards attached by this router. Idempotent.
 	pub fun Dispose(self) {
 		if self.inner.disposed { return }
 		self.inner.disposed = true
@@ -261,6 +415,7 @@ def Router {
 			window.OffPopState(self.inner.popStateListener)
 			self.inner.popStateListener = dom.EventId.Invalid()
 		}
+		self.inner.guards.Clear()
 	}
 }
 

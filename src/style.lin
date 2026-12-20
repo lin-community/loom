@@ -1,0 +1,116 @@
+//! Scoped and deduplicated `<style>` stylesheet injection into `dom.DocumentHead()`.
+@file:Unsafe
+
+import web.dom
+import loom.reactivity
+
+struct StyleEntry {
+	id: String
+	node: dom.NodeId
+	refCount: I64
+}
+
+struct StyleRegistry {
+	entries: Map[String, ^StyleEntry]
+}
+
+unsafe var gStyles: ?^StyleRegistry = .None
+
+fun EnsureStyleRegistry() -> ^StyleRegistry {
+	if let .Some(reg) = gStyles {
+		return reg
+	}
+	let reg = box StyleRegistry{ entries: Map[String, ^StyleEntry].New() }
+	gStyles = .Some(reg)
+	reg
+}
+
+/// Injects `<style data-loom-style="id">css</style>` into `dom.DocumentHead()`.
+/// Deduplicates by `id` using reference counting; updates CSS text if `id` already exists.
+pub fun InjectStyle(id: String, css: String) {
+	let reg = EnsureStyleRegistry()
+	let head = dom.DocumentHead()
+	if let .Some(entry) = reg.entries.Get(id) {
+		// If DOM was reset externally (e.g. web.Reset() in tests), re-attach a fresh <style> node.
+		if dom.ParentNode(entry.node) == .None {
+			let fresh = dom.CreateElement("style")
+			dom.SetAttr(fresh, "data-loom-style", id)
+			dom.SetText(fresh, css)
+			dom.AppendChild(head, fresh)
+			entry.node = fresh
+			entry.refCount = 1
+			return
+		}
+		entry.refCount += 1
+		if dom.GetText(entry.node) != css {
+			dom.SetText(entry.node, css)
+		}
+		return
+	}
+	let node = dom.CreateElement("style")
+	dom.SetAttr(node, "data-loom-style", id)
+	dom.SetText(node, css)
+	dom.AppendChild(head, node)
+	let entry = box StyleEntry{ id: id; node: node; refCount: 1 }
+	reg.entries.Set(id, entry)
+}
+
+/// Decrements the reference count for style `id` and removes its `<style>` element
+/// from `dom.DocumentHead()` when the reference count reaches zero.
+pub fun ReleaseStyle(id: String) {
+	let reg = EnsureStyleRegistry()
+	if let .Some(entry) = reg.entries.Get(id) {
+		entry.refCount -= 1
+		if entry.refCount <= 0 {
+			dom.RemoveNode(entry.node)
+			_ = reg.entries.Delete(id)
+		}
+	}
+}
+
+/// Injects `<style data-loom-style="id">css</style>` into `dom.DocumentHead()` and
+/// automatically releases its reference when the currently active `reactivity.Scope` disposes.
+pub fun InjectScopedStyle(id: String, css: String) {
+	InjectStyle(id, css)
+	reactivity.OnCleanup(() => ReleaseStyle(id))
+}
+
+/// Immediately removes the injected `<style>` element for `id` regardless of reference count.
+pub fun RemoveStyle(id: String) {
+	let reg = EnsureStyleRegistry()
+	if let .Some(entry) = reg.entries.Get(id) {
+		dom.RemoveNode(entry.node)
+		_ = reg.entries.Delete(id)
+	}
+}
+
+/// Returns the number of currently active injected `<style>` elements (for leak verification).
+pub fun ActiveStyleCount() -> I64 {
+	let reg = EnsureStyleRegistry()
+	var count = 0
+	let keys = reg.entries.Keys()
+	for i in 0..keys.Len() {
+		if let .Some(k) = keys.Get(i) {
+			if let .Some(entry) = reg.entries.Get(k) {
+				if entry.refCount > 0 && dom.ParentNode(entry.node) != .None {
+					count += 1
+				}
+			}
+		}
+	}
+	count
+}
+
+/// Clears all tracked style entries (helper for test teardown).
+pub fun ResetStyles() {
+	let reg = EnsureStyleRegistry()
+	let keys = reg.entries.Keys()
+	for i in 0..keys.Len() {
+		if let .Some(k) = keys.Get(i) {
+			if let .Some(entry) = reg.entries.Get(k) {
+				dom.RemoveNode(entry.node)
+			}
+		}
+	}
+	reg.entries = Map[String, ^StyleEntry].New()
+}

@@ -1,0 +1,121 @@
+//! Internal hydration cursor stack for zero-recreation SSR client hydration (`Hydrate`).
+@file:Unsafe
+
+import web.dom
+
+struct HydrateFrame {
+	parent: dom.NodeId
+	children: List[dom.NodeId]
+	index: I64
+}
+
+struct HydrateState {
+	frames: List[^HydrateFrame]
+}
+
+unsafe var gHydrate: ?^HydrateState = .None
+
+fun EnsureHydrateState() -> ^HydrateState {
+	if let .Some(st) = gHydrate {
+		return st
+	}
+	let st = box HydrateState{ frames: List[^HydrateFrame].New() }
+	gHydrate = .Some(st)
+	st
+}
+
+/// Returns true if a hydration pass is currently active.
+fun IsHydrating() -> Bool {
+	let st = EnsureHydrateState()
+	st.frames.Len() > 0
+}
+
+/// Pushes a hydration frame for `parent` capturing its existing children snapshot.
+fun PushHydrateFrame(parent: dom.NodeId) {
+	let st = EnsureHydrateState()
+	let frame = box HydrateFrame{ parent: parent; children: dom.Children(parent); index: 0 }
+	st.frames.Push(frame)
+}
+
+/// Pops the current hydration frame.
+fun PopHydrateFrame() {
+	let st = EnsureHydrateState()
+	let n = st.frames.Len()
+	if n > 0 {
+		_ = st.frames.Pop()
+	}
+}
+
+fun CurrentHydrateFrame(parent: dom.NodeId) -> ?^HydrateFrame {
+	let st = EnsureHydrateState()
+	let n = st.frames.Len()
+	if n == 0 { return .None }
+	if let .Some(top) = st.frames.Get(n - 1) {
+		if top.parent == parent { return .Some(top) }
+	}
+	.None
+}
+
+/// Attempts to claim the next pre-rendered element matching `tag` under `parent`.
+fun TryClaimHydrateElement(parent: dom.NodeId, tag: String) -> ?dom.NodeId {
+	if let .Some(frame) = CurrentHydrateFrame(parent) {
+		let lowerTag = tag.ToLower()
+		if frame.index < frame.children.Len() {
+			if let .Some(cand) = frame.children.Get(frame.index) {
+				if dom.NodeKind(cand) == "element" && dom.TagName(cand) == lowerTag {
+					frame.index += 1
+					return .Some(cand)
+				}
+			}
+		}
+	}
+	.None
+}
+
+/// Attempts to claim the next pre-rendered text node under `parent`.
+fun TryClaimHydrateText(parent: dom.NodeId) -> ?dom.NodeId {
+	if let .Some(frame) = CurrentHydrateFrame(parent) {
+		if frame.index < frame.children.Len() {
+			if let .Some(cand) = frame.children.Get(frame.index) {
+				if dom.NodeKind(cand) == "text" {
+					frame.index += 1
+					return .Some(cand)
+				}
+			}
+		}
+	}
+	.None
+}
+
+/// Looks ahead in the current hydration frame for a Comment node with exact text `marker`.
+/// Does NOT advance `frame.index` yet (call `AdvancePastHydrateNode` after mounting children before it).
+fun PeekHydrateComment(parent: dom.NodeId, marker: String) -> ?dom.NodeId {
+	if let .Some(frame) = CurrentHydrateFrame(parent) {
+		var i = frame.index
+		for i < frame.children.Len() {
+			if let .Some(cand) = frame.children.Get(i) {
+				if dom.NodeKind(cand) == "comment" && dom.GetText(cand) == marker {
+					return .Some(cand)
+				}
+			}
+			i += 1
+		}
+	}
+	.None
+}
+
+/// Advances the hydration cursor past `target` if `target` is at or ahead of the current index.
+fun AdvancePastHydrateNode(parent: dom.NodeId, target: dom.NodeId) {
+	if let .Some(frame) = CurrentHydrateFrame(parent) {
+		var i = frame.index
+		for i < frame.children.Len() {
+			if let .Some(cand) = frame.children.Get(i) {
+				if cand == target {
+					frame.index = i + 1
+					return
+				}
+			}
+			i += 1
+		}
+	}
+}

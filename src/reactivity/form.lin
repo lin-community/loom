@@ -1,0 +1,206 @@
+//! Reactive form field and form-level validation primitives (`Field[T]` / `Form`).
+
+struct FieldData[T] {
+	initial: T
+	valueSig: Signal[T]
+	touchedSig: Signal[Bool]
+	dirtySig: Signal[Bool]
+	resetVersion: I64
+	errorComp: Computed[?String]
+}
+
+/// A reactive form field with value, touched/dirty tracking, and live validation.
+pub struct Field[T] {
+	inner: ^FieldData[T]
+}
+
+def[T] Field[T] {
+	/// Creates a new `Field[T]` with initial value `initial` and `validator`.
+	/// `validator` returns `.None` when valid, or `.Some(message)` when invalid.
+	pub fun New(initial: T, validator: (T) -> ?String) -> Field[T] {
+		let valueSig = Signal.New(initial)
+		let resetVer = valueSig.inner.node.version
+		let errorComp = Computed.New(() => validator(valueSig.Get()))
+		Field{
+			inner: box FieldData[T]{
+			initial: initial
+			valueSig: valueSig
+			touchedSig: Signal.New(false)
+			dirtySig: Signal.New(false)
+			resetVersion: resetVer
+			errorComp: errorComp
+		}
+		}
+	}
+
+	/// Reads the field's current value reactively.
+	pub fun Get(self) -> T {
+		self.inner.valueSig.Get()
+	}
+
+	/// Reads the field's current value without tracking dependencies.
+	pub fun Peek(self) -> T {
+		self.inner.valueSig.Peek()
+	}
+
+	/// Updates the field's value and marks it dirty in a single batch.
+	pub fun Set(self, val: T) {
+		Batch(() => {
+			self.inner.valueSig.Set(val)
+			self.inner.dirtySig.Set(true)
+		})
+	}
+
+	/// Returns the underlying `Signal[T]` for two-way bindings (e.g. `ModelValue`).
+	/// Writes through the returned signal also automatically mark the field dirty.
+	pub fun ValueSignal(self) -> Signal[T] {
+		self.inner.valueSig
+	}
+
+	/// Returns `true` if the field has been touched (reactive).
+	pub fun Touched(self) -> Bool {
+		self.inner.touchedSig.Get()
+	}
+
+	/// Returns `true` if the field has been modified since creation or last `Reset` (reactive).
+	pub fun Dirty(self) -> Bool {
+		_ = self.inner.valueSig.Get()
+		let explicitDirty = self.inner.dirtySig.Get()
+		explicitDirty || self.inner.valueSig.inner.node.version != self.inner.resetVersion
+	}
+
+	/// Returns the current validation error message, or `.None` when valid (reactive).
+	pub fun Error(self) -> ?String {
+		self.inner.errorComp.Get()
+	}
+
+	/// Returns `true` when the field currently has no validation error (reactive).
+	pub fun IsValid(self) -> Bool {
+		match self.Error() {
+			.None => true
+			.Some(_) => false
+		}
+	}
+
+	/// Marks the field as touched.
+	pub fun Touch(self) {
+		self.inner.touchedSig.Set(true)
+	}
+
+	/// Resets the field to its initial value and clears touched/dirty flags in a batch.
+	pub fun Reset(self) {
+		Batch(() => {
+			self.inner.valueSig.Set(self.inner.initial)
+			self.inner.resetVersion = self.inner.valueSig.inner.node.version
+			self.inner.dirtySig.Set(false)
+			self.inner.touchedSig.Set(false)
+		})
+	}
+}
+
+/// Convenience constructor for `Field[T].New(initial, validator)`.
+pub fun CreateField[T](initial: T, validator: (T) -> ?String) -> Field[T] {
+	Field.New(initial, validator)
+}
+
+struct FormFieldOps {
+	isValid: () -> Bool
+	isDirty: () -> Bool
+	touch: () -> Unit
+	reset: () -> Unit
+}
+
+struct FormData {
+	fields: List[^FormFieldOps]
+}
+
+/// A reactive form coordinator managing validation, dirty state, touch, reset,
+/// and gated submission across heterogeneous `Field[T]` instances.
+pub struct Form {
+	inner: ^FormData
+}
+
+def Form {
+	/// Creates a new empty `Form`.
+	pub fun New() -> Form {
+		Form{ inner: box FormData{ fields: List.New() } }
+	}
+
+	/// Registers a typed `Field[T]` with this form.
+	pub fun Register[T](self, field: Field[T]) {
+		self.inner.fields.Push(box FormFieldOps{
+			isValid: () => field.IsValid()
+			isDirty: () => field.Dirty()
+			touch: () => field.Touch()
+			reset: () => field.Reset()
+		})
+	}
+
+	/// Returns the number of registered fields.
+	pub fun FieldCount(self) -> I64 {
+		self.inner.fields.Len()
+	}
+
+	/// Returns `true` if all registered fields are valid (reactively tracks all fields).
+	pub fun IsValid(self) -> Bool {
+		var valid = true
+		for i in 0..self.inner.fields.Len() {
+			if let .Some(ops) = self.inner.fields.Get(i) {
+				if !ops.isValid() {
+					valid = false
+				}
+			}
+		}
+		valid
+	}
+
+	/// Returns `true` if any registered field is dirty (reactively tracks all fields).
+	pub fun IsDirty(self) -> Bool {
+		var dirty = false
+		for i in 0..self.inner.fields.Len() {
+			if let .Some(ops) = self.inner.fields.Get(i) {
+				if ops.isDirty() {
+					dirty = true
+				}
+			}
+		}
+		dirty
+	}
+
+	/// Marks all registered fields as touched in a single batch.
+	pub fun TouchAll(self) {
+		Batch(() => {
+			for i in 0..self.inner.fields.Len() {
+				if let .Some(ops) = self.inner.fields.Get(i) {
+					ops.touch()
+				}
+			}
+		})
+	}
+
+	/// Resets all registered fields to their initial values in a single batch.
+	pub fun ResetAll(self) {
+		Batch(() => {
+			for i in 0..self.inner.fields.Len() {
+				if let .Some(ops) = self.inner.fields.Get(i) {
+					ops.reset()
+				}
+			}
+		})
+	}
+
+	/// Touches all fields and invokes `onValid` only if every registered field is valid.
+	/// Returns `true` if submission succeeded, `false` if blocked by validation errors.
+	pub fun Submit(self, onValid: () -> Unit) -> Bool {
+		self.TouchAll()
+		let valid = Untrack(() => self.IsValid())
+		if !valid { return false }
+		onValid()
+		true
+	}
+}
+
+/// Convenience constructor for `Form.New()`.
+pub fun CreateForm() -> Form {
+	Form.New()
+}

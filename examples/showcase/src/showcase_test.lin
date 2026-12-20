@@ -8,6 +8,7 @@ import web.window
 import web.fetch
 import web.ws
 import web.interop
+import web.url
 import loom
 import loom.reactivity
 
@@ -20,6 +21,22 @@ struct WsLog {
 	messages: List[String]
 	closedCode: I32
 	closedReason: String
+}
+
+struct InputEventCapture {
+	clientX: F64
+	clientY: F64
+	button: I32
+	ctrl: Bool
+	alt: Bool
+	key: String
+}
+
+struct ObserverCapture {
+	mediaMatches: Bool
+	intersecting: Bool
+	ratio: F64
+	fetchBody: String
 }
 
 fun MustQuery(t: ^testing.Test, selector: String) -> dom.NodeId {
@@ -35,6 +52,7 @@ fun MustQuery(t: ^testing.Test, selector: String) -> dom.NodeId {
 @Test
 fun TestPhase2ContextSwitchPortalHistoryRouterInteropAndZeroLeak(t: ^testing.Test) {
 	web.Reset()
+	loom.ResetStyles()
 	let preEffects = reactivity.ActiveEffectCount()
 	let preScopes = reactivity.ActiveScopeCount()
 	let preListeners = dom.ActiveListenerCount()
@@ -53,6 +71,7 @@ fun TestPhase2ContextSwitchPortalHistoryRouterInteropAndZeroLeak(t: ^testing.Tes
 	t.Equal(window.ActivePopStateListenerCount(), prePopState + 1)
 
 	// 2. Initial "/" route -> Switch renders #panel-home, Context & nested override work
+	t.Equal(window.GetTitle(), "Loom: /")
 	t.Equal(dom.GetText(MustQuery(t, "#outer-theme")), "Outer: light")
 	t.Equal(dom.GetText(MustQuery(t, "#nested-theme")), "Nested: accent")
 	t.Equal(dom.ActiveResizeObserverCount(), preResize + 1)
@@ -75,6 +94,7 @@ fun TestPhase2ContextSwitchPortalHistoryRouterInteropAndZeroLeak(t: ^testing.Tes
 	// 3. Navigate to /portal via HistoryRouter PushState -> Switch swaps & cleans up ResizeObserver!
 	dom.DispatchClick(MustQuery(t, "#nav-portal"))
 	t.Equal(window.GetPathname(), "/portal")
+	t.Equal(window.GetTitle(), "Loom: /portal")
 	t.Equal(dom.QuerySelector("#panel-home"), .None)
 	t.Equal(dom.ActiveResizeObserverCount(), preResize)
 	t.Equal(dom.QuerySelector("#portal-modal"), .None)
@@ -139,7 +159,7 @@ fun TestPhase2ResourceFetchRaceGuardAndWebSocketZeroLeak(t: ^testing.Test) {
 	let handle = loom.Mount(root, () => { loom.Div().Id("resource-host").Child(loom.Suspense(fetchRes, () => { loom.Span().Id("res-loading").Text("Loading...").Build() }, (err: String) => { loom.Span().Id("res-error").Text("Err: ${err}").Build() }, (data: String) => { loom.Span().Id("res-data").Text("Data: ${data}").Build() })).Build() })
 	t.Equal(dom.GetText(MustQuery(t, "#res-data")), "Data: Item One")
 
-	// 2. Resource race-condition guard: stale request 1 resolves AFTER request 2 -> must be discarded!
+	// 2. Resource race-condition guard
 	let req1 = box PendingResolver{ resolve: .None }
 	let req2 = box PendingResolver{ resolve: .None }
 	let query = reactivity.Signal.New(1)
@@ -152,25 +172,22 @@ fun TestPhase2ResourceFetchRaceGuardAndWebSocketZeroLeak(t: ^testing.Test) {
 		}
 	})
 
-	// Trigger request 2 before request 1 finishes
 	query.Set(2)
 	if let .Some(r2) = req2.resolve {
 		r2("fresh-v2")
 	}
 	t.Equal(raceRes.Data(), .Some("fresh-v2"))
 
-	// Now stale request 1 resolves -> MUST be ignored by race guard!
 	if let .Some(r1) = req1.resolve {
 		r1("stale-v1")
 	}
 	t.Equal(raceRes.Data(), .Some("fresh-v2"))
 
-	// Dispose resources & unmount
 	fetchRes.Dispose()
 	raceRes.Dispose()
 	handle.Unmount()
 
-	// 3. WebSocket full lifecycle (Connect -> Open -> Send -> Message -> Close -> 0 active sockets)
+	// 3. WebSocket full lifecycle
 	let log = box WsLog{
 		opened: false
 		messages: List[String].New()
@@ -206,9 +223,203 @@ fun TestPhase2ResourceFetchRaceGuardAndWebSocketZeroLeak(t: ^testing.Test) {
 	t.Equal(log.closedReason, "bye")
 	t.Equal(ws.ActiveSocketCount(), preSockets)
 
-	// Final zero-leak check across all reactive & web counters
 	t.Equal(reactivity.ActiveEffectCount(), preEffects)
 	t.Equal(reactivity.ActiveScopeCount(), preScopes)
 	t.Equal(dom.ActiveListenerCount(), preListeners)
 	t.Equal(ws.ActiveSocketCount(), preSockets)
+}
+
+@Test
+fun TestPhase3RouterQueryGuardsScopedStyleFormTransitionAndWebApis(t: ^testing.Test) {
+	web.Reset()
+	loom.ResetStyles()
+	let preEffects = reactivity.ActiveEffectCount()
+	let preScopes = reactivity.ActiveScopeCount()
+	let preListeners = dom.ActiveListenerCount()
+	let prePopState = window.ActivePopStateListenerCount()
+	let preTimers = window.ActiveTimerCount()
+	let preMedia = window.ActiveMediaListenerCount()
+	let preIntersection = dom.ActiveIntersectionObserverCount()
+
+	// 1. web.url + web.window + web.dom + web.fetch Phase 3 primitives
+	let parts = url.SplitPathAndQuery("/form?tab=profile&name=Loom%20User")
+	t.Equal(parts.path, "/form")
+	let qm = url.ParseQuery(parts.query)
+	t.Equal(qm.Get("tab"), .Some("profile"))
+	t.Equal(qm.Get("name"), .Some("Loom User"))
+	t.Equal(url.DecodeComponent(url.EncodeComponent("a b&c=1")), "a b&c=1")
+
+	window.SetViewportSize(1440.0, 900.0)
+	t.Equal(window.InnerWidth(), 1440.0)
+	t.Equal(window.InnerHeight(), 900.0)
+
+	window.DownloadText("export.json", "{\"ok\":true}", "application/json")
+	t.Equal(window.DownloadedFiles().Get(0), .Some("export.json"))
+
+	let obsCap = box ObserverCapture{
+		mediaMatches: false
+		intersecting: false
+		ratio: 0.0
+		fetchBody: ""
+	}
+	let mediaId = window.OnMediaChange("(prefers-color-scheme: dark)", (m: Bool) => {
+		obsCap.mediaMatches = m
+	})
+	t.Equal(window.ActiveMediaListenerCount(), preMedia + 1)
+	window.DispatchMediaChange("(prefers-color-scheme: dark)", true)
+	t.Assert(obsCap.mediaMatches)
+	t.Assert(window.MatchMedia("(prefers-color-scheme: dark)"))
+	window.OffMediaChange(mediaId)
+	t.Equal(window.ActiveMediaListenerCount(), preMedia)
+
+	let probe = dom.CreateElement("div")
+	dom.AppendChild(dom.DocumentBody(), probe)
+	let ioId = dom.ObserveIntersection(probe, (vis: Bool, ratio: F64) => {
+		obsCap.intersecting = vis
+		obsCap.ratio = ratio
+	})
+	t.Equal(dom.ActiveIntersectionObserverCount(), preIntersection + 1)
+	dom.DispatchIntersection(probe, true, 0.75)
+	t.Assert(obsCap.intersecting)
+	t.Equal(obsCap.ratio, 0.75)
+	dom.UnobserveIntersection(ioId)
+	t.Equal(dom.ActiveIntersectionObserverCount(), preIntersection)
+
+	// Event coords & modifiers with ListenWithOptions
+	let evCap = box InputEventCapture{
+		clientX: 0.0
+		clientY: 0.0
+		button: -1i32
+		ctrl: false
+		alt: false
+		key: ""
+	}
+	let mLid = dom.ListenWithOptions(probe, "click", true, true, (ev: dom.Event) => {
+		evCap.clientX = ev.clientX
+		evCap.clientY = ev.clientY
+		evCap.button = ev.button
+		evCap.ctrl = ev.ctrlKey
+		evCap.alt = ev.altKey
+	})
+	let kLid = dom.ListenWithOptions(probe, "keydown", true, false, (ev: dom.Event) => {
+		evCap.key = ev.key
+		evCap.ctrl = ev.ctrlKey
+	})
+	dom.DispatchMouse(probe, "click", 120.5, 45.0, 2i32, true, false, true, false)
+	t.Equal(evCap.clientX, 120.5)
+	t.Equal(evCap.clientY, 45.0)
+	t.Equal(evCap.button, 2i32)
+	t.Assert(evCap.ctrl)
+	t.Assert(evCap.alt)
+	dom.DispatchKeyWithMods(probe, "keydown", "s", true, false, false, false)
+	t.Equal(evCap.key, "s")
+	dom.Unlisten(mLid)
+	dom.Unlisten(kLid)
+
+	// Fetch RequestWithHeaders + Put / Delete
+	fetch.MockResponse("https://api.test/user/1", 200i32, "updated")
+	var hdrs = Map[String, String].New()
+	hdrs.Set("Authorization", "Bearer tok")
+	_ = fetch.RequestWithHeaders("PUT", "https://api.test/user/1", hdrs, "{\"name\":\"Loom\"}", 3000i32, (r: fetch.FetchResponse) => {
+		obsCap.fetchBody = r.body
+	})
+	t.Equal(obsCap.fetchBody, "updated")
+	_ = fetch.Delete("https://api.test/user/1", (r: fetch.FetchResponse) => {
+		obsCap.fetchBody = "del:${r.status}"
+	})
+	t.Equal(obsCap.fetchBody, "del:200")
+
+	// 2. ShowcaseApp Phase 3 flow: Form + Query + ScopedStyle + Transition + Guard redirect
+	let appRoot = dom.CreateElement("div")
+	dom.AppendChild(dom.DocumentBody(), appRoot)
+	let handle = MountShowcaseApp(appRoot)
+
+	// Navigate to /form?tab=profile -> query parsed, scoped style injected into head
+	dom.DispatchClick(MustQuery(t, "#nav-form"))
+	t.Equal(window.GetTitle(), "Loom: /form")
+	t.Equal(dom.GetText(MustQuery(t, "#query-tab")), "Tab: profile")
+	t.Equal(loom.ActiveStyleCount(), 1)
+	t.Assert(dom.InnerHtml(dom.DocumentHead()).Contains("form-panel-css"))
+
+	// Form validation: empty submit blocked & error shown
+	dom.DispatchClick(MustQuery(t, "#form-submit"))
+	t.Equal(dom.GetText(MustQuery(t, "#form-error")), "Name must be at least 3 chars")
+	t.Equal(dom.GetText(MustQuery(t, "#form-status")), "idle")
+
+	// Valid input clears error & submits
+	dom.DispatchInput(MustQuery(t, "#form-name"), "Loom")
+	t.Equal(dom.GetText(MustQuery(t, "#form-error")), "")
+	dom.DispatchClick(MustQuery(t, "#form-submit"))
+	t.Equal(dom.GetText(MustQuery(t, "#form-status")), "submitted: Loom")
+
+	// Transition: enter adds toast-enter, leave switches to toast-leave, FlushTimers unmounts cleanly
+	dom.DispatchClick(MustQuery(t, "#toggle-toast"))
+	let toast = MustQuery(t, "#toast-box")
+	t.Assert(dom.HasClass(toast, "toast-enter"))
+	dom.DispatchClick(MustQuery(t, "#toggle-toast"))
+	t.Assert(dom.HasClass(toast, "toast-leave"))
+	t.Equal(window.ActiveTimerCount(), preTimers + 1)
+	window.FlushTimers()
+	t.Equal(dom.QuerySelector("#toast-box"), .None)
+	t.Equal(window.ActiveTimerCount(), preTimers)
+
+	// Router BeforeEach guard redirects /admin -> /login?from=admin AND cleans up form scoped style!
+	dom.DispatchClick(MustQuery(t, "#nav-admin"))
+	t.Equal(window.GetPathname(), "/login?from=admin")
+	t.Equal(window.GetTitle(), "Loom: /login")
+	t.Equal(dom.GetText(MustQuery(t, "#login-from")), "Redirected from: admin")
+	t.Equal(loom.ActiveStyleCount(), 0)
+
+	// Unmount entire app -> zero leaks across all counters!
+	handle.Unmount()
+	t.Equal(reactivity.ActiveEffectCount(), preEffects)
+	t.Equal(reactivity.ActiveScopeCount(), preScopes)
+	t.Equal(dom.ActiveListenerCount(), preListeners)
+	t.Equal(window.ActivePopStateListenerCount(), prePopState)
+	t.Equal(window.ActiveTimerCount(), preTimers)
+	t.Equal(loom.ActiveStyleCount(), 0)
+}
+
+@Test
+fun TestPhase3HydrateReusesPreRenderedNodesAndZeroLeak(t: ^testing.Test) {
+	web.Reset()
+	let preEffects = reactivity.ActiveEffectCount()
+	let preScopes = reactivity.ActiveScopeCount()
+	let preListeners = dom.ActiveListenerCount()
+
+	let container = dom.CreateElement("div")
+	dom.SetAttr(container, "id", "hydrate-root")
+	dom.AppendChild(dom.DocumentBody(), container)
+
+	// 1. Pre-render static SSR DOM tree into container (zero active effects/listeners left behind)
+	let ssrCount = reactivity.Signal.New(0)
+	let ssrHtml = loom.RenderStatic(container, () => RenderHydrateWidget(ssrCount))
+	t.Assert(ssrHtml.Contains("Hydrated: 0"))
+	t.Equal(reactivity.ActiveEffectCount(), preEffects)
+	t.Equal(dom.ActiveListenerCount(), preListeners)
+
+	// Capture pre-rendered NodeIds BEFORE Hydrate
+	let preWidget = MustQuery(t, "#hydrate-widget")
+	let preCount = MustQuery(t, "#hydrate-count")
+	let preInc = MustQuery(t, "#hydrate-inc")
+
+	// 2. Hydrate container -> MUST reuse exact same NodeIds without recreating DOM!
+	let liveCount = reactivity.Signal.New(0)
+	let handle = loom.Hydrate(container, () => RenderHydrateWidget(liveCount))
+
+	t.Equal(MustQuery(t, "#hydrate-widget"), preWidget)
+	t.Equal(MustQuery(t, "#hydrate-count"), preCount)
+	t.Equal(MustQuery(t, "#hydrate-inc"), preInc)
+	t.Equal(dom.GetText(preCount), "Hydrated: 0")
+
+	// 3. Click hydrated button -> reactive text updates on the EXACT same pre-rendered NodeId!
+	dom.DispatchClick(preInc)
+	t.Equal(dom.GetText(preCount), "Hydrated: 1")
+	t.Equal(MustQuery(t, "#hydrate-count"), preCount)
+
+	// 4. Unmount -> zero leaks!
+	handle.Unmount()
+	t.Equal(reactivity.ActiveEffectCount(), preEffects)
+	t.Equal(reactivity.ActiveScopeCount(), preScopes)
+	t.Equal(dom.ActiveListenerCount(), preListeners)
 }

@@ -692,3 +692,223 @@ fun TestHistoryRouterPushReplacePopStateAndZeroLeak(t: ^testing.Test) {
 	t.Equal(reactivity.ActiveScopeCount(), baseScopes)
 	t.Equal(dom.ActiveListenerCount(), baseListeners)
 }
+
+@Test
+fun TestRouterQueryAndGuards(t: ^testing.Test) {
+	ResetEnv()
+	window.ReplaceState("/search?q=lin&page=2")
+
+	let authed = reactivity.Signal.New(false)
+	let routerBox = box RouterBox{ router: .None }
+	let fullPathRef = box NodeBox{ id: dom.NodeId.Invalid() }
+	let pathRef = box NodeBox{ id: dom.NodeId.Invalid() }
+	let qRef = box NodeBox{ id: dom.NodeId.Invalid() }
+
+	let root = dom.DocumentBody()
+	let handle = Mount(root, () => {
+		let router = CreateHistoryRouter()
+		routerBox.router = .Some(router)
+		_ = router.BeforeEach((to: String, from: String) => {
+			_ = from
+			let p = NormalizeRoutePath(to)
+			if p == "/admin" && !authed.Peek() { return .Some("/login?next=admin") }
+			if p == "/blocked" { return .Some("") }
+			.None
+		})
+		Div().ChildEl(Span().Ref((n: dom.NodeId) => {
+			fullPathRef.id = n
+		}).DynText(() => router.FullPath())).ChildEl(Span().Ref((n: dom.NodeId) => {
+			pathRef.id = n
+		}).DynText(() => router.Path())).ChildEl(Span().Ref((n: dom.NodeId) => {
+			qRef.id = n
+		}).DynText(() => router.Query("q") ?? "")).Build()
+	})
+
+	t.Equal(dom.GetText(fullPathRef.id), "/search?q=lin&page=2")
+	t.Equal(dom.GetText(pathRef.id), "/search")
+	t.Equal(dom.GetText(qRef.id), "lin")
+
+	if let .Some(r) = routerBox.router {
+		t.Equal(r.ActiveGuardCount(), 1)
+		t.Equal(r.Query("page"), .Some("2"))
+		t.Assert(r.IsActive("/search"))
+
+		// Blocked route is cancelled.
+		r.Navigate("/blocked")
+		t.Equal(r.Path(), "/search")
+
+		// Protected route redirects to /login?next=admin.
+		r.Navigate("/admin")
+		t.Equal(r.Path(), "/login")
+		t.Equal(r.Query("next"), .Some("admin"))
+
+		// Allow once authenticated.
+		authed.Set(true)
+		r.Navigate("/admin?tab=users")
+		t.Equal(r.Path(), "/admin")
+		t.Equal(r.Query("tab"), .Some("users"))
+	} else {
+		t.Assert(false)
+	}
+
+	handle.Unmount()
+	if let .Some(r) = routerBox.router {
+		t.Equal(r.ActiveGuardCount(), 0)
+	}
+	t.Equal(window.ActivePopStateListenerCount(), 0)
+}
+
+@Test
+fun TestInjectScopedStyleDedupAndCleanup(t: ^testing.Test) {
+	ResetEnv()
+	ResetStyles()
+	t.Equal(ActiveStyleCount(), 0)
+
+	let showA = reactivity.Signal.New(true)
+	let showB = reactivity.Signal.New(true)
+
+	let root = dom.DocumentBody()
+	let handle = Mount(root, () => { Div().Child(ShowWhen(() => showA.Get(), () => {
+		InjectScopedStyle("card-css", ".card { color: red; }")
+		Div().Class("card").Text("A").Build()
+	})).Child(ShowWhen(() => showB.Get(), () => {
+		InjectScopedStyle("card-css", ".card { color: red; }")
+		Div().Class("card").Text("B").Build()
+	})).Build() })
+
+	// Deduplicated into a single <style> element in <head> with refCount = 2.
+	t.Equal(ActiveStyleCount(), 1)
+	let headStyles = dom.QuerySelectorAll(dom.DocumentHead(), "style")
+	t.Equal(headStyles.Len(), 1)
+
+	// Unmounting A drops refCount 2 -> 1; <style> remains in <head>.
+	showA.Set(false)
+	t.Equal(ActiveStyleCount(), 1)
+	t.Equal(dom.QuerySelectorAll(dom.DocumentHead(), "style").Len(), 1)
+
+	// Unmounting B drops refCount 1 -> 0; <style> is removed from <head>.
+	showB.Set(false)
+	t.Equal(ActiveStyleCount(), 0)
+	t.Equal(dom.QuerySelectorAll(dom.DocumentHead(), "style").Len(), 0)
+
+	handle.Unmount()
+}
+
+@Test
+fun TestTransitionEnterLeaveCancelAndZeroLeak(t: ^testing.Test) {
+	ResetEnv()
+	let baseEffects = reactivity.ActiveEffectCount()
+	let baseScopes = reactivity.ActiveScopeCount()
+	let baseListeners = dom.ActiveListenerCount()
+
+	let visible = reactivity.Signal.New(true)
+	let renders = box IntBox{ val: 0 }
+	let clicks = box IntBox{ val: 0 }
+	let panelRef = box NodeBox{ id: dom.NodeId.Invalid() }
+
+	let root = dom.DocumentBody()
+	let handle = Mount(root, () => { Div().Id("trans-host").Child(Transition(() => visible.Get(), "fade-enter", "fade-leave", 200i32, () => {
+		renders.val += 1
+		Div().Id("trans-panel").Ref((n: dom.NodeId) => {
+			panelRef.id = n
+		}).Text("Animated").OnClick((ev: dom.Event) => {
+			_ = ev
+			clicks.val += 1
+		}).Build()
+	})).Build() })
+
+	let firstPanel = panelRef.id
+	t.Equal(renders.val, 1)
+	t.Assert(dom.HasClass(firstPanel, "fade-enter"))
+	t.Assert(!dom.HasClass(firstPanel, "fade-leave"))
+	t.Equal(dom.ActiveListenerCount(), baseListeners + 1)
+
+	// Start leaving -> swaps classes and schedules leave timer; DOM still attached.
+	visible.Set(false)
+	t.Assert(!dom.HasClass(firstPanel, "fade-enter"))
+	t.Assert(dom.HasClass(firstPanel, "fade-leave"))
+	t.Equal(window.ActiveTimerCount(), 1)
+
+	// Rapidly re-enter before timer fires -> cancels timer, keeps same NodeId, NO rebuild!
+	visible.Set(true)
+	t.Equal(window.ActiveTimerCount(), 0)
+	t.Equal(renders.val, 1)
+	t.Equal(panelRef.id, firstPanel)
+	t.Assert(dom.HasClass(firstPanel, "fade-enter"))
+	t.Assert(!dom.HasClass(firstPanel, "fade-leave"))
+
+	// Leave and let timer complete -> disposes Scope, listener, and DOM!
+	visible.Set(false)
+	t.Equal(window.ActiveTimerCount(), 1)
+	window.FlushTimers()
+	t.Equal(window.ActiveTimerCount(), 0)
+	t.Equal(dom.QuerySelector("#trans-panel"), .None)
+	t.Equal(dom.ActiveListenerCount(), baseListeners)
+
+	dom.DispatchClick(firstPanel)
+	t.Equal(clicks.val, 0)
+
+	handle.Unmount()
+	t.Equal(reactivity.ActiveEffectCount(), baseEffects)
+	t.Equal(reactivity.ActiveScopeCount(), baseScopes)
+	t.Equal(dom.ActiveListenerCount(), baseListeners)
+}
+
+@Test
+fun TestHydrateReusesPreRenderedDomAndZeroLeak(t: ^testing.Test) {
+	ResetEnv()
+	let baseEffects = reactivity.ActiveEffectCount()
+	let baseScopes = reactivity.ActiveScopeCount()
+	let baseListeners = dom.ActiveListenerCount()
+
+	let count = reactivity.Signal.New(5)
+	let buildApp = (btnBox: ^NodeBox, spanBox: ^NodeBox) => { Section().Id("ssr-app").ChildEl(H1().Id("ssr-title").Text("Hydrated")).ChildEl(Span().Id("ssr-count").Ref((n: dom.NodeId) => {
+		spanBox.id = n
+	}).DynText(() => "Count=${count.Get()}")).ChildEl(Button().Id("ssr-inc").Ref((n: dom.NodeId) => {
+		btnBox.id = n
+	}).Text("+1").OnClick((ev: dom.Event) => {
+		_ = ev
+		count.Update((c: I64) => c + 1)
+	})).Build() }
+
+	// 1. Pre-render SSR HTML and static DOM into container (zero active effects/listeners).
+	let ssrBtn = box NodeBox{ id: dom.NodeId.Invalid() }
+	let ssrSpan = box NodeBox{ id: dom.NodeId.Invalid() }
+	let container = dom.CreateElement("div")
+	dom.AppendChild(dom.DocumentBody(), container)
+	let html = RenderStatic(container, () => buildApp(ssrBtn, ssrSpan))
+	t.Assert(html.Contains("<section id=\"ssr-app\">"))
+	t.Assert(html.Contains("Count=5"))
+	t.Equal(reactivity.ActiveEffectCount(), baseEffects)
+	t.Equal(reactivity.ActiveScopeCount(), baseScopes)
+	t.Equal(dom.ActiveListenerCount(), baseListeners)
+
+	let preSection = dom.QuerySelector("#ssr-app")
+	let preSpan = dom.QuerySelector("#ssr-count")
+	let preBtn = dom.QuerySelector("#ssr-inc")
+	t.Assert(preSection != .None)
+	t.Assert(preSpan != .None)
+	t.Assert(preBtn != .None)
+
+	// 3. Hydrate container -> MUST reuse exact existing NodeIds without recreating DOM!
+	let hydBtn = box NodeBox{ id: dom.NodeId.Invalid() }
+	let hydSpan = box NodeBox{ id: dom.NodeId.Invalid() }
+	let handle = Hydrate(container, () => buildApp(hydBtn, hydSpan))
+
+	t.Equal(.Some(hydSpan.id), preSpan)
+	t.Equal(.Some(hydBtn.id), preBtn)
+	t.Equal(dom.QuerySelector("#ssr-app"), preSection)
+	t.Equal(dom.ActiveListenerCount(), baseListeners + 1)
+
+	// 4. Interactivity works directly on the hydrated DOM nodes!
+	dom.DispatchClick(hydBtn.id)
+	t.Equal(count.Peek(), 6)
+	t.Equal(dom.GetText(hydSpan.id), "Count=6")
+	t.Equal(dom.QuerySelector("#ssr-count"), preSpan)
+
+	// 5. Unmount cleans up all effects, scopes, and listeners with zero leaks.
+	handle.Unmount()
+	t.Equal(reactivity.ActiveEffectCount(), baseEffects)
+	t.Equal(reactivity.ActiveScopeCount(), baseScopes)
+	t.Equal(dom.ActiveListenerCount(), baseListeners)
+}

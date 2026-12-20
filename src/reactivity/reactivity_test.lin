@@ -753,3 +753,107 @@ fun TestManualResourceLifecycle(t: ^testing.Test) {
 	t.Equal(ActiveScopeCount(), baseScopes)
 	t.Equal(ActiveEffectCount(), baseEffects)
 }
+
+@Test
+fun TestFieldAndFormValidationLifecycle(t: ^testing.Test) {
+	let baseEffects = ActiveEffectCount()
+	let baseScopes = ActiveScopeCount()
+
+	let name = CreateField("", (v) => {
+		if v == "" {
+			.Some("name is required")
+		} else {
+			.None
+		}
+	})
+	let age = CreateField(0, (v) => {
+		if v < 18 {
+			.Some("must be 18+")
+		} else {
+			.None
+		}
+	})
+
+	let form = CreateForm()
+	form.Register(name)
+	form.Register(age)
+	t.Equal(form.FieldCount(), 2)
+
+	// Initial state: untouched, clean, invalid.
+	t.Assert(!name.Touched())
+	t.Assert(!name.Dirty())
+	t.Assert(!name.IsValid())
+	t.Equal(name.Error(), .Some("name is required"))
+	t.Assert(!age.Touched())
+	t.Assert(!age.Dirty())
+	t.Assert(!age.IsValid())
+	t.Equal(age.Error(), .Some("must be 18+"))
+	t.Assert(!form.IsDirty())
+	t.Assert(!form.IsValid())
+
+	// Track live validity changes via Effect inside a Scope.
+	let validLog = NewLog()
+	let root = Scope.NewDetached()
+	root.Run(() => {
+		_ = Effect(() => {
+			if form.IsValid() {
+				validLog.items.Push("valid")
+			} else {
+				validLog.items.Push("invalid")
+			}
+		})
+	})
+	t.Equal(validLog.items.Len(), 1)
+	t.Equal(validLog.items.Get(0) ?? "", "invalid")
+
+	// Submitting while invalid touches all fields and blocks callback.
+	let submitCount = NewCounter()
+	let ok1 = form.Submit(() => {
+		submitCount.n += 1
+	})
+	t.Assert(!ok1)
+	t.Equal(submitCount.n, 0)
+	t.Assert(name.Touched())
+	t.Assert(age.Touched())
+
+	// Update `name` via ValueSignal (simulating two-way ModelValue binding): marks dirty & clears name error.
+	name.ValueSignal().Set("Alice")
+	t.Equal(name.Peek(), "Alice")
+	t.Assert(name.Dirty())
+	t.Assert(name.IsValid())
+	t.Equal(name.Error(), .None)
+	t.Assert(form.IsDirty())
+	t.Assert(!form.IsValid())
+
+	// Update `age` via Field.Set: form becomes valid reactively.
+	age.Set(25)
+	t.Equal(age.Get(), 25)
+	t.Assert(age.Dirty())
+	t.Assert(age.IsValid())
+	t.Equal(age.Error(), .None)
+	t.Assert(form.IsValid())
+	t.Equal(validLog.items.Get(validLog.items.Len() - 1) ?? "", "valid")
+
+	// Submitting while valid invokes callback and returns true.
+	let ok2 = form.Submit(() => {
+		submitCount.n += 1
+	})
+	t.Assert(ok2)
+	t.Equal(submitCount.n, 1)
+
+	// ResetAll restores initial values and clears touched/dirty flags.
+	form.ResetAll()
+	t.Equal(name.Get(), "")
+	t.Equal(age.Get(), 0)
+	t.Assert(!name.Touched())
+	t.Assert(!name.Dirty())
+	t.Assert(!age.Touched())
+	t.Assert(!age.Dirty())
+	t.Assert(!form.IsDirty())
+	t.Assert(!form.IsValid())
+	t.Equal(name.Error(), .Some("name is required"))
+
+	root.Dispose()
+	t.Equal(ActiveScopeCount(), baseScopes)
+	t.Equal(ActiveEffectCount(), baseEffects)
+}
