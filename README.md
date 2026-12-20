@@ -30,7 +30,7 @@ Zero-VDOM fine-grained reactive web UI framework for [Lin](https://github.com/li
 
 ### Dependencies
 
-> **Note**: During local development, `lin.toml` references the sibling package `web = { path = "../web" }`. Before publishing to the Lin Package Index, switch it to `lin-community/web`.
+- [`lin-community/web`](https://github.com/lin-community/web) (`^0.1.0`) — Browser Web API bindings and native headless DOM/SSR runtime.
 
 ### Quick Start: Scaffold a New `.loom` SFC App
 
@@ -113,7 +113,7 @@ node ../scripts/dev-server.mjs --root . --entry . --out dist/my_app.mjs --port 5
 
 ### 依赖说明
 
-> **提示**：本地开发阶段 `lin.toml` 使用 `web = { path = "../web" }`；正式发布到 Lin 包索引时请切换为 `lin-community/web`。
+- [`lin-community/web`](https://github.com/lin-community/web)（`^0.1.0`）— 浏览器 Web API 绑定与原生无头 DOM/SSR 运行时。
 
 ### 本地检查与构建
 
