@@ -1,0 +1,83 @@
+//! Loom — Zero-VDOM fine-grained reactive web UI framework for Lin,
+//! inspired by Vue 3 Vapor Mode.
+
+import web.dom
+import loom.reactivity
+
+/// Package version string.
+pub const VERSION: String = "0.1.0"
+
+/// Returns the Loom framework version string.
+pub fun Version() -> String {
+	VERSION
+}
+
+struct MountData {
+	scope: reactivity.Scope
+	nodes: List[dom.NodeId]
+	unmounted: Bool
+}
+
+/// Handle returned by `Mount` for tearing down a mounted application root.
+pub struct MountHandle {
+	inner: ^MountData
+}
+
+def MountHandle {
+	/// Disposes the root reactive `Scope` (cleaning up all nested `Effect`s,
+	/// child `Scope`s, and DOM event listeners) and removes all mounted root nodes.
+	/// Idempotent.
+	pub fun Unmount(self) {
+		if self.inner.unmounted { return }
+		self.inner.unmounted = true
+		self.inner.scope.Dispose()
+		for i in 0..self.inner.nodes.Len() {
+			if let .Some(n) = self.inner.nodes.Get(i) {
+				dom.RemoveNode(n)
+			}
+		}
+		self.inner.nodes.Clear()
+	}
+
+	/// Alias for `Unmount()`.
+
+	pub fun Dispose(self) {
+		self.Unmount()
+	}
+
+	/// Returns the top-level DOM node handles mounted at the root.
+
+	pub fun RootNodes(self) -> List[dom.NodeId] {
+		self.inner.nodes
+	}
+
+	/// Returns true if this mounted application has been unmounted.
+
+	pub fun IsUnmounted(self) -> Bool {
+		self.inner.unmounted
+	}
+}
+
+/// Mounts the reactive view returned by `render()` into `container` inside a fresh root `Scope`.
+pub fun Mount(container: dom.NodeId, render: () -> View) -> MountHandle {
+	let scope = reactivity.Scope.NewDetached()
+	let view = scope.RunValue[View](render)
+	let nodes = scope.RunValue[List[dom.NodeId]](() => { view.MountInto(container, dom.NodeId.Invalid()) })
+	MountHandle{ inner: box MountData{ scope: scope; nodes: nodes; unmounted: false } }
+}
+
+/// Convenience helper to mount an already-constructed `View` into `container`.
+pub fun MountView(container: dom.NodeId, view: View) -> MountHandle {
+	Mount(container, () => view)
+}
+
+/// Renders `render()` into a detached headless container, serializes it to an HTML string,
+/// and immediately disposes the temporary `Scope` so zero effects or listeners remain active.
+pub fun RenderToString(render: () -> View) -> String {
+	let container = dom.CreateElement("div")
+	let handle = Mount(container, render)
+	let html = dom.InnerHtml(container)
+	handle.Unmount()
+	dom.ClearChildren(container)
+	html
+}

@@ -1,0 +1,97 @@
+//! Core zero-VDOM `View` abstraction and primitive node views (`Text`, `DynText`, `Fragment`, `Empty`).
+
+import web.dom
+import loom.reactivity
+
+/// A mountable zero-VDOM view unit.
+///
+/// Instead of constructing an intermediate virtual DOM tree, a `View` directly
+/// creates real DOM nodes and wires fine-grained reactive `Effect`s and event
+/// listeners to the currently active `reactivity.Scope`.
+pub struct View {
+	mountFn: (dom.NodeId, dom.NodeId) -> List[dom.NodeId]
+}
+
+def View {
+	/// Creates a `View` from a custom mount function `(parent, anchor) -> List[NodeId]`.
+	pub fun New(mountFn: (dom.NodeId, dom.NodeId) -> List[dom.NodeId]) -> View {
+		View{ mountFn: mountFn }
+	}
+
+	/// Mounts this view into `parent` immediately before `anchor` (or appends when `anchor` is invalid).
+	/// Returns the top-level DOM node handles inserted into `parent`.
+
+	pub fun MountInto(self, parent: dom.NodeId, anchor: dom.NodeId) -> List[dom.NodeId] {
+		let f = self.mountFn
+		f(parent, anchor)
+	}
+}
+
+/// Inserts `node` into `parent` before `anchor` (or appends when `anchor` is invalid).
+pub fun InsertNode(parent: dom.NodeId, node: dom.NodeId, anchor: dom.NodeId) {
+	if anchor.IsValid() {
+		dom.InsertBefore(parent, node, anchor)
+	} else {
+		dom.AppendChild(parent, node)
+	}
+}
+
+/// Returns an empty view that mounts no DOM nodes.
+pub fun Empty() -> View {
+	View.New((parent: dom.NodeId, anchor: dom.NodeId) => {
+		_ = parent
+		_ = anchor
+		List[dom.NodeId].New()
+	})
+}
+
+/// Creates a static text node view.
+pub fun Text(text: String) -> View {
+	View.New((parent: dom.NodeId, anchor: dom.NodeId) => {
+		let node = dom.CreateText(text)
+		InsertNode(parent, node, anchor)
+		var out = List[dom.NodeId].New()
+		out.Push(node)
+		out
+	})
+}
+
+/// Creates a reactive text node view that updates in-place whenever its dependencies change.
+pub fun DynText(fn: () -> String) -> View {
+	View.New((parent: dom.NodeId, anchor: dom.NodeId) => {
+		let node = dom.CreateText("")
+		InsertNode(parent, node, anchor)
+		_ = reactivity.Effect(() => { dom.SetText(node, fn()) })
+		var out = List[dom.NodeId].New()
+		out.Push(node)
+		out
+	})
+}
+
+/// Wraps an already-created DOM `NodeId` as a `View`.
+pub fun RawNode(node: dom.NodeId) -> View {
+	View.New((parent: dom.NodeId, anchor: dom.NodeId) => {
+		InsertNode(parent, node, anchor)
+		var out = List[dom.NodeId].New()
+		out.Push(node)
+		out
+	})
+}
+
+/// Groups multiple child views without introducing an extra wrapper element.
+pub fun Fragment(views: List[View]) -> View {
+	View.New((parent: dom.NodeId, anchor: dom.NodeId) => {
+		var out = List[dom.NodeId].New()
+		for i in 0..views.Len() {
+			if let .Some(v) = views.Get(i) {
+				let mounted = v.MountInto(parent, anchor)
+				for j in 0..mounted.Len() {
+					if let .Some(n) = mounted.Get(j) {
+						out.Push(n)
+					}
+				}
+			}
+		}
+		out
+	})
+}

@@ -1,0 +1,599 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+struct Counter {
+	n: I64
+}
+
+struct LogBox {
+	items: List[String]
+}
+
+fun NewCounter() -> ^Counter {
+	box Counter{ n: 0 }
+}
+
+fun NewLog() -> ^LogBox {
+	box LogBox{ items: List.New() }
+}
+
+@Test
+fun TestSignalBasicAndPeekUntrack(t: ^testing.Test) {
+	let baseEffects = ActiveEffectCount()
+	let a = CreateSignal(10)
+	let b = Signal[I64].New(20)
+	let runs = NewCounter()
+	let lastSum = NewCounter()
+
+	t.Equal(a.Get(), 10)
+	t.Equal(a.Peek(), 10)
+
+	a.Update((x) => x + 5)
+	t.Equal(a.Peek(), 15)
+
+	let handle = Effect(() => {
+
+		runs.n += 1
+		let av = a.Get()
+		let bv = b.Peek()
+		let cv = UntrackValue[I64](() => b.Get())
+		Untrack(() => {
+			_ = b.Get()
+		})
+		lastSum.n = av + bv + cv
+	})
+
+	t.Equal(runs.n, 1)
+	t.Equal(lastSum.n, 55)
+
+	// Changing `b` must not trigger the effect because `b` was only read via Peek/Untrack.
+	b.Set(100)
+	t.Equal(runs.n, 1)
+
+	// Changing `a` triggers the effect and reads the latest `b`.
+	a.Set(1)
+	t.Equal(runs.n, 2)
+	t.Equal(lastSum.n, 201)
+
+	handle.Dispose()
+	// Idempotent dispose.
+	handle.Stop()
+	t.Assert(handle.IsDisposed())
+	t.Equal(ActiveEffectCount(), baseEffects)
+
+	a.Set(999)
+	t.Equal(runs.n, 2)
+}
+
+@Test
+fun TestComputedLazyAndDiamondGlitchFree(t: ^testing.Test) {
+	let baseEffects = ActiveEffectCount()
+	let a = CreateSignal(1)
+	let bRuns = NewCounter()
+	let cRuns = NewCounter()
+	let dRuns = NewCounter()
+	let eRuns = NewCounter()
+	let observed = NewCounter()
+
+	let b = Computed[I64].New(() => {
+
+		bRuns.n += 1
+		a.Get() * 2
+	})
+
+	let c = Computed[I64].New(() => {
+
+		cRuns.n += 1
+		a.Get() + 10
+	})
+
+	let d = Computed[I64].New(() => {
+
+		dRuns.n += 1
+		b.Get() + c.Get()
+	})
+
+	// Lazy: nothing computed before first read.
+	t.Equal(bRuns.n, 0)
+	t.Equal(cRuns.n, 0)
+	t.Equal(dRuns.n, 0)
+
+	// First read computes each node once.
+	t.Equal(d.Get(), 13)
+	t.Equal(bRuns.n, 1)
+	t.Equal(cRuns.n, 1)
+	t.Equal(dRuns.n, 1)
+
+	// Cached: repeated reads do not recompute.
+	t.Equal(d.Get(), 13)
+	t.Equal(d.Peek(), 13)
+	t.Equal(dRuns.n, 1)
+
+	// Attach an effect to the bottom of the diamond.
+	let eff = Effect(() => {
+		eRuns.n += 1
+		observed.n = d.Get()
+	})
+	t.Equal(eRuns.n, 1)
+	t.Equal(observed.n, 13)
+	t.Equal(dRuns.n, 1)
+
+	// Update `a`: diamond must be glitch-free — `b`, `c`, `d`, and `eff` each run ONCE!
+	a.Set(5)
+	t.Equal(bRuns.n, 2)
+	t.Equal(cRuns.n, 2)
+	t.Equal(dRuns.n, 2)
+	t.Equal(eRuns.n, 2)
+	t.Equal(observed.n, 25)
+
+	eff.Dispose()
+	t.Equal(ActiveEffectCount(), baseEffects)
+}
+
+@Test
+fun TestDiamondDirectEffectReadsBothBranches(t: ^testing.Test) {
+	let baseEffects = ActiveEffectCount()
+	let a = CreateSignal(2)
+	let b = Computed[I64].New(() => a.Get() * 10)
+	let c = Computed[I64].New(() => a.Get() * 100)
+	let eRuns = NewCounter()
+	let lastVal = NewCounter()
+
+	let eff = Effect(() => {
+
+		eRuns.n += 1
+		lastVal.n = b.Get() + c.Get()
+	})
+
+	t.Equal(eRuns.n, 1)
+	t.Equal(lastVal.n, 220)
+
+	a.Set(3)
+	t.Equal(eRuns.n, 2)
+	t.Equal(lastVal.n, 330)
+
+	eff.Dispose()
+	t.Equal(ActiveEffectCount(), baseEffects)
+}
+
+@Test
+fun TestDynamicBranchDependencySwitching(t: ^testing.Test) {
+	let baseEffects = ActiveEffectCount()
+	let flag = CreateSignal(true)
+	let left = CreateSignal(1)
+	let right = CreateSignal(100)
+	let runs = NewCounter()
+	let out = NewCounter()
+
+	let eff = Effect(() => {
+
+		runs.n += 1
+		if flag.Get() {
+			out.n = left.Get()
+		} else {
+			out.n = right.Get()
+		}
+	})
+
+	t.Equal(runs.n, 1)
+	t.Equal(out.n, 1)
+
+	// Right branch is inactive, updating it must not trigger.
+	right.Set(200)
+	t.Equal(runs.n, 1)
+
+	// Left branch is active.
+	left.Set(2)
+	t.Equal(runs.n, 2)
+	t.Equal(out.n, 2)
+
+	// Flip to right branch: old `left` dependency must disconnect.
+	flag.Set(false)
+	t.Equal(runs.n, 3)
+	t.Equal(out.n, 200)
+
+	left.Set(3)
+	t.Equal(runs.n, 3)
+
+	right.Set(300)
+	t.Equal(runs.n, 4)
+	t.Equal(out.n, 300)
+
+	eff.Dispose()
+	t.Equal(ActiveEffectCount(), baseEffects)
+}
+
+@Test
+fun TestNestedEffectAndOnCleanup(t: ^testing.Test) {
+	let baseEffects = ActiveEffectCount()
+	let outerSig = CreateSignal(1)
+	let innerSig = CreateSignal(10)
+	let outerRuns = NewCounter()
+	let innerRuns = NewCounter()
+	let log = NewLog()
+
+	let outer = Effect(() => {
+
+		outerRuns.n += 1
+		let ov = outerSig.Get()
+		OnCleanup(() => { log.items.Push("outer-clean-${I64ToString(ov)}") })
+		_ = Effect(() => {
+			innerRuns.n += 1
+			let iv = innerSig.Get()
+			OnCleanup(() => { log.items.Push("inner-clean-${I64ToString(ov)}-${I64ToString(iv)}") })
+		})
+	})
+
+	t.Equal(outerRuns.n, 1)
+	t.Equal(innerRuns.n, 1)
+	t.Equal(ActiveEffectCount(), baseEffects + 2)
+
+	// Updating innerSig only re-runs inner effect, not outer.
+	innerSig.Set(20)
+	t.Equal(outerRuns.n, 1)
+	t.Equal(innerRuns.n, 2)
+	t.Equal(log.items.Len(), 1)
+	t.Equal(log.items.Get(0) ?? "", "inner-clean-1-10")
+
+	// Updating outerSig must dispose the old inner effect before creating a new one.
+	outerSig.Set(2)
+	t.Equal(outerRuns.n, 2)
+	t.Equal(innerRuns.n, 3)
+	t.Equal(ActiveEffectCount(), baseEffects + 2)
+	t.Equal(log.items.Len(), 3)
+	t.Equal(log.items.Get(1) ?? "", "inner-clean-1-20")
+	t.Equal(log.items.Get(2) ?? "", "outer-clean-1")
+
+	// Disposing outer disposes inner and runs all cleanups.
+	outer.Dispose()
+	t.Equal(ActiveEffectCount(), baseEffects)
+	t.Equal(log.items.Len(), 5)
+	t.Equal(log.items.Get(3) ?? "", "inner-clean-2-20")
+	t.Equal(log.items.Get(4) ?? "", "outer-clean-2")
+
+	// No stray triggers after dispose.
+	outerSig.Set(3)
+	innerSig.Set(30)
+	t.Equal(outerRuns.n, 2)
+	t.Equal(innerRuns.n, 3)
+}
+
+@Test
+fun TestBatchAndNestedBatch(t: ^testing.Test) {
+	let baseEffects = ActiveEffectCount()
+	let a = CreateSignal(1)
+	let b = CreateSignal(2)
+	let c = CreateSignal(3)
+	let runs = NewCounter()
+	let sum = NewCounter()
+
+	let eff = Effect(() => {
+
+		runs.n += 1
+		sum.n = a.Get() + b.Get() + c.Get()
+	})
+
+	t.Equal(runs.n, 1)
+	t.Equal(sum.n, 6)
+
+	// Single batch merges multiple writes into one effect flush.
+	Batch(() => {
+		a.Set(10)
+		b.Set(20)
+		c.Set(30)
+	})
+	t.Equal(runs.n, 2)
+	t.Equal(sum.n, 60)
+
+	// Nested batch flushes only when outermost batch finishes, and returns value.
+	let ret = BatchValue[I64](() => {
+		a.Set(100)
+		let innerRet = BatchValue[I64](() => {
+			b.Set(200)
+			t.Equal(runs.n, 2)
+			42
+		})
+		// Still inside outer batch: must not have flushed yet!
+		t.Equal(runs.n, 2)
+		c.Set(300)
+		innerRet
+	})
+	t.Equal(ret, 42)
+	t.Equal(runs.n, 3)
+	t.Equal(sum.n, 600)
+
+	eff.Dispose()
+	t.Equal(ActiveEffectCount(), baseEffects)
+}
+
+struct ScopeBox {
+	scope: ?Scope
+}
+
+@Test
+fun TestScopeTreeDisposalAndCleanupOrder(t: ^testing.Test) {
+	let baseEffects = ActiveEffectCount()
+	let baseScopes = ActiveScopeCount()
+	let sig = CreateSignal(1)
+	let effRuns = NewCounter()
+	let log = NewLog()
+
+	let root = Scope.NewDetached()
+	let detached = Scope.NewDetached()
+	t.Equal(ActiveScopeCount(), baseScopes + 2)
+
+	let childHolder = box ScopeBox{ scope: .None }
+	let grandHolder = box ScopeBox{ scope: .None }
+	RunInScope(root, () => {
+		OnCleanup(() => log.items.Push("root-1"))
+		OnCleanup(() => log.items.Push("root-2"))
+		_ = Effect(() => {
+			effRuns.n += 1
+			let _v = sig.Get()
+			OnCleanup(() => log.items.Push("root-eff-clean"))
+		})
+		childHolder.scope = .Some(Scope.New())
+	})
+	let childRef = match childHolder.scope {
+		.Some(c) => c
+		.None => panic "missing child scope"
+	}
+	childRef.Run(() => {
+		OnCleanup(() => log.items.Push("child-1"))
+		_ = Effect(() => {
+			effRuns.n += 1
+			let _v = sig.Get()
+			OnCleanup(() => log.items.Push("child-eff-clean"))
+		})
+		grandHolder.scope = .Some(Scope.New())
+	})
+	let grandRef = match grandHolder.scope {
+		.Some(g) => g
+		.None => panic "missing grand scope"
+	}
+	grandRef.Run(() => { OnCleanup(() => log.items.Push("grand-1")) })
+
+	t.Equal(ActiveScopeCount(), baseScopes + 4)
+	t.Equal(ActiveEffectCount(), baseEffects + 2)
+	t.Equal(effRuns.n, 2)
+	t.Assert(!childRef.IsDisposed())
+	t.Assert(!grandRef.IsDisposed())
+
+	// Disposing root recursively disposes child, grandchild, all effects, and cleanups in LIFO order.
+	root.Dispose()
+	t.Assert(root.IsDisposed())
+	t.Assert(childRef.IsDisposed())
+	t.Assert(!detached.IsDisposed())
+	t.Equal(ActiveEffectCount(), baseEffects)
+	t.Equal(ActiveScopeCount(), baseScopes + 1)
+
+	// Verify LIFO disposal order: grandchild -> child effects -> child cleanups -> root effects -> root cleanups (LIFO).
+	t.Equal(log.items.Len(), 6)
+	t.Equal(log.items.Get(0) ?? "", "grand-1")
+	t.Equal(log.items.Get(1) ?? "", "child-eff-clean")
+	t.Equal(log.items.Get(2) ?? "", "child-1")
+	t.Equal(log.items.Get(3) ?? "", "root-eff-clean")
+	t.Equal(log.items.Get(4) ?? "", "root-2")
+	t.Equal(log.items.Get(5) ?? "", "root-1")
+
+	// Signal updates after scope disposal must not run disposed effects.
+	sig.Set(2)
+	t.Equal(effRuns.n, 2)
+
+	detached.Dispose()
+	t.Equal(ActiveScopeCount(), baseScopes)
+}
+
+@Test
+fun TestWatchAndWatchImmediate(t: ^testing.Test) {
+	let baseEffects = ActiveEffectCount()
+	let s = CreateSignal(1)
+	let other = CreateSignal(100)
+	let log = NewLog()
+
+	let w1 = Watch[I64](() => s.Get(), (next, prev) => {
+
+		// Reading `other` inside callback must be untracked.
+		let o = other.Get()
+		log.items.Push("w1:${I64ToString(prev)}->${I64ToString(next)}:${I64ToString(o)}")
+	})
+
+	let w2 = WatchImmediate[I64](() => s.Get(), (next, prevOpt) => {
+
+		let prevStr = match prevOpt {
+
+			.Some(p) => I64ToString(p)
+			.None => "none"
+		}
+
+		log.items.Push("w2:${prevStr}->${I64ToString(next)}")
+	})
+
+	// WatchImmediate fired once, Watch did not.
+	t.Equal(log.items.Len(), 1)
+	t.Equal(log.items.Get(0) ?? "", "w2:none->1")
+
+	// Updating `other` must not trigger w1.
+	other.Set(200)
+	t.Equal(log.items.Len(), 1)
+
+	s.Set(2)
+	t.Equal(log.items.Len(), 3)
+	t.Equal(log.items.Get(1) ?? "", "w1:1->2:200")
+	t.Equal(log.items.Get(2) ?? "", "w2:1->2")
+
+	w1.Dispose()
+	w2.Dispose()
+	t.Equal(ActiveEffectCount(), baseEffects)
+}
+
+@Test
+fun TestCycleProtection(t: ^testing.Test) {
+	let baseEffects = ActiveEffectCount()
+
+	// 1. Self-triggering effect does not loop infinitely.
+	let selfSig = CreateSignal(0)
+	let selfRuns = NewCounter()
+	let selfEff = Effect(() => {
+		selfRuns.n += 1
+		let v = selfSig.Get()
+		selfSig.Set(v + 1)
+	})
+	t.Equal(selfRuns.n, 1)
+	t.Equal(selfSig.Peek(), 1)
+	selfEff.Dispose()
+
+	// 2. Mutual ping-pong effects are stopped by the flush iteration guard.
+	let beforeHits = CycleGuardHits()
+	let x = CreateSignal(0)
+	let y = CreateSignal(0)
+	let e1 = Effect(() => {
+		let v = x.Get()
+		if v > 0 {
+			y.Set(v + 1)
+		}
+	})
+	let e2 = Effect(() => {
+		let v = y.Get()
+		if v > 0 {
+			x.Set(v + 1)
+		}
+	})
+	x.Set(1)
+	t.Assert(CycleGuardHits() > beforeHits)
+	e1.Dispose()
+	e2.Dispose()
+
+	// 3. Circular Computed dependency is detected cleanly without stack overflow.
+	let holder: List[Computed[I64]] = List.New()
+	let cyclic = Computed[I64].New(() => {
+		match holder.Get(0) {
+			.Some(c) => c.Get() + 1
+			.None => 0
+		}
+	})
+	holder.Push(cyclic)
+	let caught = NewCounter()
+	match recover { cyclic.Get() } {
+		.Ok(_) => {}
+		.Err(_) => {
+			caught.n = 1
+		}
+	}
+	t.Equal(caught.n, 1)
+	t.Equal(ActiveEffectCount(), baseEffects)
+}
+
+@Test
+fun TestChildScopeEarlyDisposeAndCreateRoot(t: ^testing.Test) {
+	let baseEffects = ActiveEffectCount()
+	let baseScopes = ActiveScopeCount()
+	let sig = CreateSignal(1)
+	let item1Runs = NewCounter()
+	let item2Runs = NewCounter()
+	let log = NewLog()
+	let item1Box = box ScopeBox{ scope: .None }
+
+	let root = CreateRoot((r) => {
+
+		let s1 = Scope.New()
+		s1.Run(() => {
+			OnCleanup(() => log.items.Push("item1-clean"))
+			_ = Effect(() => {
+				item1Runs.n += 1
+				_ = sig.Get()
+			})
+		})
+		item1Box.scope = .Some(s1)
+
+		let s2 = Scope.New()
+		s2.Run(() => {
+			OnCleanup(() => log.items.Push("item2-clean"))
+			_ = Effect(() => {
+				item2Runs.n += 1
+				_ = sig.Get()
+			})
+		})
+		_ = r.Id()
+	})
+
+	t.Equal(ActiveScopeCount(), baseScopes + 3)
+	t.Equal(ActiveEffectCount(), baseEffects + 2)
+	t.Equal(item1Runs.n, 1)
+	t.Equal(item2Runs.n, 1)
+
+	// Dispose only item1 (like removing one keyed list item in `For`).
+	if let .Some(s1) = item1Box.scope {
+		s1.Dispose()
+	}
+	t.Equal(ActiveScopeCount(), baseScopes + 2)
+	t.Equal(ActiveEffectCount(), baseEffects + 1)
+	t.Equal(log.items.Len(), 1)
+	t.Equal(log.items.Get(0) ?? "", "item1-clean")
+
+	// Updating signal triggers only item2, not disposed item1.
+	sig.Set(2)
+	t.Equal(item1Runs.n, 1)
+	t.Equal(item2Runs.n, 2)
+
+	// Disposing root cleans up item2 without double-disposing item1.
+	root.Dispose()
+	t.Equal(ActiveScopeCount(), baseScopes)
+	t.Equal(ActiveEffectCount(), baseEffects)
+	t.Equal(log.items.Len(), 2)
+	t.Equal(log.items.Get(1) ?? "", "item2-clean")
+}
+
+@Test
+fun TestDeepDiamondAndComputedDynamicBranch(t: ^testing.Test) {
+	let baseEffects = ActiveEffectCount()
+	let a = CreateSignal(1)
+	let dRuns = NewCounter()
+
+	let b1 = Computed[I64].New(() => a.Get() + 1)
+	let b2 = Computed[I64].New(() => b1.Get() * 2)
+	let c1 = Computed[I64].New(() => a.Get() + 10)
+	let c2 = Computed[I64].New(() => c1.Get() * 3)
+	let d = Computed[I64].New(() => {
+		dRuns.n += 1
+		b2.Get() + c2.Get()
+	})
+
+	t.Equal(d.Get(), 37)
+	t.Equal(dRuns.n, 1)
+
+	a.Set(2)
+	t.Equal(d.Get(), 42)
+	t.Equal(dRuns.n, 2)
+
+	// Computed dynamic branch switching.
+	let cond = CreateSignal(true)
+	let x = CreateSignal(10)
+	let y = CreateSignal(20)
+	let branchRuns = NewCounter()
+	let branch = Computed[I64].New(() => {
+		branchRuns.n += 1
+		if cond.Get() {
+			x.Get()
+		} else {
+			y.Get()
+		}
+	})
+
+	t.Equal(branch.Get(), 10)
+	t.Equal(branchRuns.n, 1)
+	y.Set(25)
+	t.Equal(branch.Get(), 10)
+	t.Equal(branchRuns.n, 1)
+
+	cond.Set(false)
+	t.Equal(branch.Get(), 25)
+	t.Equal(branchRuns.n, 2)
+
+	x.Set(99)
+	t.Equal(branch.Get(), 25)
+	t.Equal(branchRuns.n, 2)
+
+	t.Equal(ActiveEffectCount(), baseEffects)
+}

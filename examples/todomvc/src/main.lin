@@ -1,0 +1,443 @@
+//! TodoMVC + Stats Panel + Hash Router Filter example for `loom` + `web`.
+//!
+//! Covers:
+//! - `Signal`, `Computed`, `Batch`, `Effect`, `Scope`
+//! - Two-way `Model` (`ModelValue` on input)
+//! - `Show` (empty-state placeholder & clear-completed button)
+//! - Keyed `ForReactive` (add, toggle, inline edit, delete, filter, sort/reverse)
+//! - Hash `Router` (`#/all`, `#/active`, `#/completed`)
+//! - SSR `RenderToString` and Browser `@Export("Mount")`
+
+import std.strings
+import loom
+import loom.reactivity
+import web.dom
+
+pub struct TodoItem {
+	pub id: I64
+	pub title: String
+	pub completed: Bool
+}
+
+struct IdCounter {
+	next: I64
+}
+
+pub struct TodoApp {
+	pub items: reactivity.Signal[List[TodoItem]]
+	pub draft: reactivity.Signal[String]
+	pub editingId: reactivity.Signal[I64]
+	pub editDraft: reactivity.Signal[String]
+	pub sortDesc: reactivity.Signal[Bool]
+	pub router: loom.Router
+	pub totalCount: reactivity.Computed[I64]
+	pub activeCount: reactivity.Computed[I64]
+	pub completedCount: reactivity.Computed[I64]
+	pub filterMode: reactivity.Computed[String]
+	pub visibleItems: reactivity.Computed[List[TodoItem]]
+	pub allCompleted: reactivity.Computed[Bool]
+	counter: ^IdCounter
+}
+
+fun FilterModeFromPath(path: String) -> String {
+	let norm = loom.NormalizeRoutePath(path)
+	if norm == "/active" { return "active" }
+	if norm == "/completed" { return "completed" }
+	"all"
+}
+
+pub fun CreateTodoApp() -> TodoApp {
+	let items = reactivity.CreateSignal[List[TodoItem]](List[TodoItem].New())
+	let draft = reactivity.CreateSignal("")
+	let editingId = reactivity.CreateSignal(0)
+	let editDraft = reactivity.CreateSignal("")
+	let sortDesc = reactivity.CreateSignal(false)
+	let router = loom.CreateHashRouter()
+	let counter = box IdCounter{ next: 1 }
+
+	let totalCount = reactivity.CreateComputed[I64](() => { items.Get().Len() })
+
+	let activeCount = reactivity.CreateComputed[I64](() => {
+
+		let list = items.Get()
+		var n = 0
+		for i in 0..list.Len() {
+			if let .Some(it) = list.Get(i) {
+				if !it.completed {
+					n += 1
+				}
+			}
+		}
+		n
+	})
+
+	let completedCount = reactivity.CreateComputed[I64](() => {
+
+		let list = items.Get()
+		var n = 0
+		for i in 0..list.Len() {
+			if let .Some(it) = list.Get(i) {
+				if it.completed {
+					n += 1
+				}
+			}
+		}
+		n
+	})
+
+	let filterMode = reactivity.CreateComputed[String](() => { FilterModeFromPath(router.Path()) })
+
+	let allCompleted = reactivity.CreateComputed[Bool](() => {
+
+		let total = totalCount.Get()
+		total > 0 && activeCount.Get() == 0
+	})
+
+	let visibleItems = reactivity.CreateComputed[List[TodoItem]](() => {
+
+		let list = items.Get()
+		let mode = filterMode.Get()
+		let desc = sortDesc.Get()
+		var filtered = List[TodoItem].New()
+		for i in 0..list.Len() {
+			if let .Some(it) = list.Get(i) {
+				var keep = true
+				if mode == "active" {
+					keep = !it.completed
+				} else if mode == "completed" {
+					keep = it.completed
+				}
+				if keep {
+					filtered.Push(it)
+				}
+			}
+		}
+		if desc && filtered.Len() > 1 {
+			var rev = List[TodoItem].New()
+			var idx = filtered.Len() - 1
+			for idx >= 0 {
+				if let .Some(it) = filtered.Get(idx) {
+					rev.Push(it)
+				}
+				idx -= 1
+			}
+			return rev
+		}
+		filtered
+	})
+
+	TodoApp{
+		items: items
+		draft: draft
+		editingId: editingId
+		editDraft: editDraft
+		sortDesc: sortDesc
+		router: router
+		totalCount: totalCount
+		activeCount: activeCount
+		completedCount: completedCount
+		filterMode: filterMode
+		visibleItems: visibleItems
+		allCompleted: allCompleted
+		counter: counter
+	}
+}
+
+def TodoApp {
+	pub fun AddTodo(self, rawTitle: String) -> I64 {
+		let title = rawTitle.Trim()
+		if title == "" { return 0 }
+		let id = self.counter.next
+		self.counter.next += 1
+		reactivity.Batch(() => {
+			self.items.Update((prev: List[TodoItem]) => {
+				var next = List[TodoItem].New()
+				for i in 0..prev.Len() {
+					if let .Some(it) = prev.Get(i) {
+						next.Push(it)
+					}
+				}
+				next.Push(TodoItem{ id: id; title: title; completed: false })
+				next
+			})
+			self.draft.Set("")
+		})
+		id
+	}
+
+	pub fun AddDraft(self) -> I64 {
+		self.AddTodo(self.draft.Peek())
+	}
+
+	pub fun ToggleTodo(self, id: I64) {
+		self.items.Update((prev: List[TodoItem]) => {
+			var next = List[TodoItem].New()
+			for i in 0..prev.Len() {
+				if let .Some(it) = prev.Get(i) {
+					if it.id == id {
+						next.Push(TodoItem{ id: it.id; title: it.title; completed: !it.completed })
+					} else {
+						next.Push(it)
+					}
+				}
+			}
+			next
+		})
+	}
+
+	pub fun SetTodoCompleted(self, id: I64, completed: Bool) {
+		self.items.Update((prev: List[TodoItem]) => {
+			var next = List[TodoItem].New()
+			for i in 0..prev.Len() {
+				if let .Some(it) = prev.Get(i) {
+					if it.id == id {
+						next.Push(TodoItem{ id: it.id; title: it.title; completed: completed })
+					} else {
+						next.Push(it)
+					}
+				}
+			}
+			next
+		})
+	}
+
+	pub fun ToggleAll(self) {
+		let target = !self.allCompleted.Peek()
+		self.items.Update((prev: List[TodoItem]) => {
+			var next = List[TodoItem].New()
+			for i in 0..prev.Len() {
+				if let .Some(it) = prev.Get(i) {
+					next.Push(TodoItem{ id: it.id; title: it.title; completed: target })
+				}
+			}
+			next
+		})
+	}
+
+	pub fun StartEdit(self, id: I64, currentTitle: String) {
+		reactivity.Batch(() => {
+			self.editingId.Set(id)
+			self.editDraft.Set(currentTitle)
+		})
+	}
+
+	pub fun CommitEdit(self, id: I64) {
+		let trimmed = self.editDraft.Peek().Trim()
+		reactivity.Batch(() => {
+			if trimmed == "" {
+				self.DeleteTodo(id)
+			} else {
+				self.items.Update((prev: List[TodoItem]) => {
+					var next = List[TodoItem].New()
+					for i in 0..prev.Len() {
+						if let .Some(it) = prev.Get(i) {
+							if it.id == id {
+								next.Push(TodoItem{ id: it.id; title: trimmed; completed: it.completed })
+							} else {
+								next.Push(it)
+							}
+						}
+					}
+					next
+				})
+			}
+			self.editingId.Set(0)
+			self.editDraft.Set("")
+		})
+	}
+
+	pub fun CancelEdit(self) {
+		reactivity.Batch(() => {
+			self.editingId.Set(0)
+			self.editDraft.Set("")
+		})
+	}
+
+	pub fun DeleteTodo(self, id: I64) {
+		reactivity.Batch(() => {
+			self.items.Update((prev: List[TodoItem]) => {
+				var next = List[TodoItem].New()
+				for i in 0..prev.Len() {
+					if let .Some(it) = prev.Get(i) {
+						if it.id != id {
+							next.Push(it)
+						}
+					}
+				}
+				next
+			})
+			if self.editingId.Peek() == id {
+				self.editingId.Set(0)
+				self.editDraft.Set("")
+			}
+		})
+	}
+
+	pub fun ClearCompleted(self) {
+		self.items.Update((prev: List[TodoItem]) => {
+			var next = List[TodoItem].New()
+			for i in 0..prev.Len() {
+				if let .Some(it) = prev.Get(i) {
+					if !it.completed {
+						next.Push(it)
+					}
+				}
+			}
+			next
+		})
+	}
+
+	pub fun ToggleSortOrder(self) {
+		self.sortDesc.Update((v: Bool) => !v)
+	}
+}
+
+fun RenderTodoItem(app: TodoApp, itemSig: reactivity.Signal[TodoItem]) -> loom.View {
+	let itemId = itemSig.Peek().id
+
+	let toggleInput = loom.Input().Type("checkbox").Class("toggle").Attr("data-action", "toggle").DynChecked(() => itemSig.Get().completed).OnChange((ev: dom.Event) => { app.SetTodoCompleted(itemId, ev.checked) })
+
+	let titleLabel = loom.Label().Class("todo-label").DynText(() => itemSig.Get().title).OnDblClick((ev: dom.Event) => {
+
+		_ = ev
+		app.StartEdit(itemId, itemSig.Peek().title)
+	})
+
+	let deleteBtn = loom.Button().Type("button").Class("destroy").Attr("aria-label", "Delete").Text("×").OnClick((ev: dom.Event) => {
+
+		_ = ev
+		app.DeleteTodo(itemId)
+	})
+
+	let viewRow = loom.Div().Class("view").ChildEl(toggleInput).ChildEl(titleLabel).ChildEl(deleteBtn)
+
+	let editView = loom.ShowWhen(() => app.editingId.Get() == itemId, () => {
+
+		let editInput = loom.Input().Type("text").Class("edit-input").ModelValue(app.editDraft).OnKeyDown((ev: dom.Event) => {
+
+			if ev.key == "Enter" {
+				app.CommitEdit(itemId)
+			} else if ev.key == "Escape" {
+				app.CancelEdit()
+			}
+		})
+
+		let saveBtn = loom.Button().Type("button").Class("save-edit").Text("Save").OnClick((ev: dom.Event) => {
+
+			_ = ev
+			app.CommitEdit(itemId)
+		})
+
+		let cancelBtn = loom.Button().Type("button").Class("cancel-edit").Text("Cancel").OnClick((ev: dom.Event) => {
+
+			_ = ev
+			app.CancelEdit()
+		})
+
+		loom.Div().Class("edit-row").ChildEl(editInput).ChildEl(saveBtn).ChildEl(cancelBtn).Build()
+	})
+
+	loom.Li().Id("todo-${itemId}").Class("todo-item").Attr("data-id", "${itemId}").DynClass("completed", () => itemSig.Get().completed).DynClass("editing", () => app.editingId.Get() == itemId).ChildEl(viewRow).Child(editView).Build()
+}
+
+pub fun RenderTodoView(app: TodoApp) -> loom.View {
+	let heading = loom.H1().Id("app-title").Text("todos")
+
+	let newInput = loom.Input().Id("new-todo").Type("text").Class("new-todo").Placeholder("What needs to be done?").ModelValue(app.draft).OnKeyDown((ev: dom.Event) => {
+
+		if ev.key == "Enter" {
+			_ = app.AddDraft()
+		}
+	})
+
+	let addBtn = loom.Button().Id("add-btn").Type("button").Class("add-btn").Text("Add").OnClick((ev: dom.Event) => {
+
+		_ = ev
+		_ = app.AddDraft()
+	})
+
+	let sortBtn = loom.Button().Id("sort-toggle").Type("button").Class("sort-btn").DynText(() => {
+
+		if app.sortDesc.Get() { return "Order: Desc" }
+		"Order: Asc"
+	}).OnClick((ev: dom.Event) => {
+
+		_ = ev
+		app.ToggleSortOrder()
+	})
+
+	let inputRow = loom.Div().Class("input-row").ChildEl(newInput).ChildEl(addBtn).ChildEl(sortBtn)
+	let headerEl = loom.Header().Class("header").ChildEl(heading).ChildEl(inputRow)
+
+	// Stats panel driven by Computed signals
+	let statTotal = loom.Span().Id("stat-total").Class("stat-pill").DynText(() => "Total: ${app.totalCount.Get()}")
+	let statActive = loom.Span().Id("stat-active").Class("stat-pill").DynText(() => "Active: ${app.activeCount.Get()}")
+	let statCompleted = loom.Span().Id("stat-completed").Class("stat-pill").DynText(() => "Completed: ${app.completedCount.Get()}")
+	let statFilter = loom.Span().Id("stat-filter").Class("stat-pill").DynText(() => "Filter: ${app.filterMode.Get()}")
+	let statsPanel = loom.Section().Id("stats-panel").Class("stats-panel").ChildEl(statTotal).ChildEl(statActive).ChildEl(statCompleted).ChildEl(statFilter)
+
+	// Main list or empty hint via Show
+	let mainSection = loom.Show(() => app.totalCount.Get() > 0, () => {
+		let toggleAllInput = loom.Input().Id("toggle-all").Type("checkbox").Class("toggle-all").DynChecked(() => app.allCompleted.Get()).OnChange((ev: dom.Event) => {
+			_ = ev
+			app.ToggleAll()
+		})
+		let toggleAllLabel = loom.Label().ForId("toggle-all").Text("Mark all as complete")
+		let bulkBar = loom.Div().Class("bulk-bar").ChildEl(toggleAllInput).ChildEl(toggleAllLabel)
+
+		let listView = loom.ForReactive[TodoItem](() => app.visibleItems.Get(), (it: TodoItem) => "${it.id}", (sig: reactivity.Signal[TodoItem]) => RenderTodoItem(app, sig))
+		let ulEl = loom.Ul().Id("todo-list").Class("todo-list").Child(listView)
+
+		loom.Section().Id("todo-list-section").Class("main").ChildEl(bulkBar).ChildEl(ulEl).Build()
+	}, () => { loom.P().Id("empty-state").Class("empty-state").Text("No todos yet. Add one above!").Build() })
+
+	// Footer with Hash route filters & conditional Clear Completed button
+	let leftCount = loom.Span().Id("todo-count").Class("todo-count").DynText(() => {
+		let n = app.activeCount.Get()
+		if n == 1 { return "1 item left" }
+		"${n} items left"
+	})
+
+	let allLink = loom.Link(app.router, "/all", "All").Id("filter-all").Class("filter-link").DynClass("selected", () => app.filterMode.Get() == "all")
+	let activeLink = loom.Link(app.router, "/active", "Active").Id("filter-active").Class("filter-link").DynClass("selected", () => app.filterMode.Get() == "active")
+	let completedLink = loom.Link(app.router, "/completed", "Completed").Id("filter-completed").Class("filter-link").DynClass("selected", () => app.filterMode.Get() == "completed")
+
+	let filterList = loom.Ul().Class("filters").ChildEl(loom.Li().ChildEl(allLink)).ChildEl(loom.Li().ChildEl(activeLink)).ChildEl(loom.Li().ChildEl(completedLink))
+
+	let clearBtnView = loom.ShowWhen(() => app.completedCount.Get() > 0, () => { loom.Button().Id("clear-completed").Type("button").Class("clear-completed").DynText(() => "Clear completed (${app.completedCount.Get()})").OnClick((ev: dom.Event) => {
+
+		_ = ev
+		app.ClearCompleted()
+	}).Build() })
+
+	let footerEl = loom.Footer().Id("todo-footer").Class("footer").ChildEl(leftCount).ChildEl(filterList).Child(clearBtnView)
+
+	loom.Section().Id("todomvc-app").Class("todoapp").ChildEl(headerEl).ChildEl(statsPanel).Child(mainSection).ChildEl(footerEl).Build()
+}
+
+pub fun MountTodoApp(container: dom.NodeId) -> loom.MountHandle {
+	loom.Mount(container, () => {
+		let app = CreateTodoApp()
+		RenderTodoView(app)
+	})
+}
+
+pub fun RenderTodoSsr() -> String {
+	loom.RenderToString(() => {
+		let app = CreateTodoApp()
+		_ = app.AddTodo("Learn Lin")
+		_ = app.AddTodo("Build with Loom")
+		RenderTodoView(app)
+	})
+}
+
+@Export("Mount")
+pub fun Mount() -> I32 {
+	let container = dom.QuerySelector("#app") ?? dom.DocumentBody()
+	_ = MountTodoApp(container)
+	0i32
+}
+
+pub fun Main() -> I32 {
+	0i32
+}

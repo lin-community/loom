@@ -1,0 +1,149 @@
+//! Side-effect reactions (`Effect` and `Watch`) with automatic dependency
+//! tracking, cleanup callbacks, and scope integration.
+
+/// Handle to a running reactive `Effect` or `Watch`.
+pub struct EffectHandle {
+	node: ^GraphNode
+}
+
+fun DisposeEffectNode(node: ^GraphNode) {
+	if node.disposed { return }
+	node.disposed = true
+	let rt = GetRuntime()
+	rt.activeEffects -= 1
+	ClearDeps(node)
+	match node.innerScope {
+		.Some(inner) => {
+			if !inner.disposed {
+				inner.disposed = true
+				RunScopeCleanupsAndChildren(inner)
+			}
+		}
+		.None => {}
+	}
+	match node.owner {
+		.Some(owner) => {
+			if !owner.disposed {
+				RemoveNodeById(var owner.effects, node.id)
+			}
+		}
+		.None => {}
+	}
+	node.owner = .None
+	node.runEffect = .None
+}
+
+def EffectHandle {
+	/// Stops this effect, disconnects all dependencies, and runs cleanups.
+	/// Idempotent.
+	pub fun Dispose(self) {
+		DisposeEffectNode(self.node)
+	}
+
+	/// Alias for `Dispose()`.
+
+	pub fun Stop(self) {
+		DisposeEffectNode(self.node)
+	}
+
+	/// Returns `true` if this effect has been disposed.
+
+	pub fun IsDisposed(self) -> Bool {
+		self.node.disposed
+	}
+
+	/// Returns the unique identifier of this effect.
+
+	pub fun Id(self) -> I64 {
+		self.node.id
+	}
+}
+
+/// Creates a reactive side-effect that runs immediately and re-runs whenever
+/// any signal or computed read during its last execution changes.
+/// Automatically attaches to the currently active `Scope` (if any).
+pub fun Effect(fn: () -> Unit) -> EffectHandle {
+	let rt = GetRuntime()
+	let node = NewGraphNode(.Effect, .Dirty)
+	let inner = NewScopeNode(.None, false)
+	node.innerScope = .Some(inner)
+	node.owner = rt.activeScope
+	rt.activeEffects += 1
+
+	match rt.activeScope {
+		.Some(owner) => {
+			if !owner.disposed {
+				owner.effects.Push(node)
+			}
+		}
+		.None => {}
+	}
+
+	let execute = () => {
+
+		if node.disposed { return }
+		// Clean up child scopes, nested effects, and OnCleanup callbacks
+		// from the previous run before re-executing.
+		RunScopeCleanupsAndChildren(inner)
+		ClearDeps(node)
+
+		let curRt = GetRuntime()
+		let prevSub = curRt.activeSub
+		let prevScope = curRt.activeScope
+		node.computing = true
+		node.state = .Clean
+		curRt.activeSub = .Some(node)
+		curRt.activeScope = .Some(inner)
+		defer {
+			curRt.activeSub = prevSub
+			curRt.activeScope = prevScope
+			node.computing = false
+		}
+		fn()
+	}
+
+	node.runEffect = .Some(execute)
+	execute()
+	EffectHandle{ node: node }
+}
+
+struct WatchState[T] {
+	initialized: Bool
+	prev: ?T
+}
+
+/// Watches `source` and invokes `cb(newVal, oldVal)` whenever `source`'s
+/// reactive dependencies change. `cb` runs untracked.
+pub fun Watch[T](source: () -> T, cb: (T, T) -> Unit) -> EffectHandle {
+	let state = box WatchState[T]{ initialized: false; prev: .None }
+	Effect(() => {
+		let next = source()
+		if !state.initialized {
+			state.initialized = true
+			state.prev = .Some(next)
+			return
+		}
+		match state.prev {
+			.Some(oldVal) => {
+				state.prev = .Some(next)
+				Untrack(() => cb(next, oldVal))
+			}
+			.None => {
+				state.prev = .Some(next)
+			}
+		}
+	})
+}
+
+/// Watches `source` and invokes `cb(newVal, oldVal)` immediately on creation
+/// (with `oldVal = .None`) and on every subsequent change. `cb` runs untracked.
+pub fun WatchImmediate[T](source: () -> T, cb: (T, ?T) -> Unit) -> EffectHandle {
+	let state = box WatchState[T]{ initialized: false; prev: .None }
+	Effect(() => {
+		let next = source()
+		let oldVal = state.prev
+		state.initialized = true
+		state.prev = .Some(next)
+		Untrack(() => cb(next, oldVal))
+	})
+}

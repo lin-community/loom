@@ -1,0 +1,401 @@
+//! Platform-independent reactive dependency graph runtime.
+
+const MAX_FLUSH_ITERATIONS: I64 = 100
+
+enum NodeKind {
+	Signal
+	Computed
+	Effect
+}
+
+enum NodeState {
+	Clean
+	Check
+	Dirty
+}
+
+struct GraphNode {
+	id: I64
+	kind: NodeKind
+	state: NodeState
+	version: I64
+	computing: Bool
+	disposed: Bool
+	queued: Bool
+	deps: List[^GraphNode]
+	depVersions: List[I64]
+	subs: List[^GraphNode]
+	recompute: ?(() -> Unit)
+	runEffect: ?(() -> Unit)
+	innerScope: ?^ScopeNode
+	owner: ?^ScopeNode
+}
+
+struct CleanupEntry {
+	cb: () -> Unit
+}
+
+struct ScopeNode {
+	id: I64
+	disposed: Bool
+	counted: Bool
+	parentId: I64
+	children: List[^ScopeNode]
+	effects: List[^GraphNode]
+	cleanups: List[^CleanupEntry]
+}
+
+struct Runtime {
+	nextId: I64
+	activeSub: ?^GraphNode
+	activeScope: ?^ScopeNode
+	batchDepth: I64
+	flushing: Bool
+	pendingEffects: List[^GraphNode]
+	scopesById: Map[I64, ^ScopeNode]
+	activeEffects: I64
+	activeScopes: I64
+	cycleGuardHits: I64
+}
+
+unsafe var globalRuntime: ?^Runtime = .None
+
+fun GetRuntime() -> ^Runtime {
+	unsafe {
+		match globalRuntime {
+			.Some(rt) => rt
+			.None => {
+				let rt = box Runtime{
+					nextId: 1
+					activeSub: .None
+					activeScope: .None
+					batchDepth: 0
+					flushing: false
+					pendingEffects: List.New()
+					scopesById: Map.New()
+					activeEffects: 0
+					activeScopes: 0
+					cycleGuardHits: 0
+				}
+				globalRuntime = .Some(rt)
+				rt
+			}
+		}
+	}
+}
+
+fun NextId() -> I64 {
+	let rt = GetRuntime()
+	let id = rt.nextId
+	rt.nextId += 1
+	id
+}
+
+fun NewGraphNode(kind: NodeKind, initialState: NodeState) -> ^GraphNode {
+	box GraphNode{
+		id: NextId()
+		kind: kind
+		state: initialState
+		version: 1
+		computing: false
+		disposed: false
+		queued: false
+		deps: List.New()
+		depVersions: List.New()
+		subs: List.New()
+		recompute: .None
+		runEffect: .None
+		innerScope: .None
+		owner: .None
+	}
+}
+
+fun HasNodeById(list: List[^GraphNode], targetId: I64) -> Bool {
+	for i in 0..list.Len() {
+		if let .Some(n) = list.Get(i) {
+			if n.id == targetId { return true }
+		}
+	}
+	false
+}
+
+fun RemoveNodeById(var list: List[^GraphNode], targetId: I64) {
+	let len = list.Len()
+	var idx: I64 = -1
+	for i in 0..len {
+		if let .Some(n) = list.Get(i) {
+			if n.id == targetId {
+				idx = i
+				break
+			}
+		}
+	}
+	if idx < 0 { return }
+	var i = idx
+	for i + 1 < len {
+		if let .Some(next) = list.Get(i + 1) {
+			list.Set(i, next)
+		}
+		i += 1
+	}
+	_ = list.Pop()
+}
+
+fun RemoveScopeById(var list: List[^ScopeNode], targetId: I64) {
+	let len = list.Len()
+	var idx: I64 = -1
+	for i in 0..len {
+		if let .Some(s) = list.Get(i) {
+			if s.id == targetId {
+				idx = i
+				break
+			}
+		}
+	}
+	if idx < 0 { return }
+	var i = idx
+	for i + 1 < len {
+		if let .Some(next) = list.Get(i + 1) {
+			list.Set(i, next)
+		}
+		i += 1
+	}
+	_ = list.Pop()
+}
+
+fun TrackDep(source: ^GraphNode) {
+	let rt = GetRuntime()
+	if let .Some(sub) = rt.activeSub {
+		if sub.disposed { return }
+		if HasNodeById(sub.deps, source.id) { return }
+		sub.deps.Push(source)
+		sub.depVersions.Push(source.version)
+		source.subs.Push(sub)
+	}
+}
+
+fun ClearDeps(sub: ^GraphNode) {
+	for i in 0..sub.deps.Len() {
+		if let .Some(dep) = sub.deps.Get(i) {
+			RemoveNodeById(var dep.subs, sub.id)
+		}
+	}
+	sub.deps.Clear()
+	sub.depVersions.Clear()
+}
+
+fun EnqueueEffect(rt: ^Runtime, eff: ^GraphNode) {
+	if eff.disposed || eff.computing || eff.queued { return }
+	eff.queued = true
+	rt.pendingEffects.Push(eff)
+}
+
+fun PropagateCheck(rt: ^Runtime, node: ^GraphNode) {
+	for i in 0..node.subs.Len() {
+		if let .Some(sub) = node.subs.Get(i) {
+			if sub.disposed { continue }
+			match sub.kind {
+				.Signal => {}
+				.Computed => {
+					if sub.state == .Clean {
+						sub.state = .Check
+						PropagateCheck(rt, sub)
+					}
+				}
+				.Effect => {
+					if sub.state == .Clean {
+						sub.state = .Check
+					}
+					EnqueueEffect(rt, sub)
+				}
+			}
+		}
+	}
+}
+
+fun PropagateDirty(source: ^GraphNode) {
+	let rt = GetRuntime()
+	for i in 0..source.subs.Len() {
+		if let .Some(sub) = source.subs.Get(i) {
+			if sub.disposed { continue }
+			match sub.kind {
+				.Signal => {}
+				.Computed => {
+					let wasClean = sub.state == .Clean
+					sub.state = .Dirty
+					if wasClean {
+						PropagateCheck(rt, sub)
+					}
+				}
+				.Effect => {
+					sub.state = .Dirty
+					EnqueueEffect(rt, sub)
+				}
+			}
+		}
+	}
+	if rt.batchDepth == 0 {
+		FlushEffects()
+	}
+}
+
+fun EnsureUpdated(node: ^GraphNode) {
+	if node.kind != .Computed { return }
+	if node.computing {
+		panic "loom.reactivity: circular dependency detected in Computed"
+	}
+	if node.state == .Clean { return }
+	if node.state == .Check {
+		var dirty = false
+		for i in 0..node.deps.Len() {
+			if let .Some(dep) = node.deps.Get(i) {
+				EnsureUpdated(dep)
+				match node.depVersions.Get(i) {
+					.Some(ver) => {
+						if dep.version != ver {
+							dirty = true
+							break
+						}
+					}
+					.None => {
+						dirty = true
+						break
+					}
+				}
+			}
+		}
+		if !dirty {
+			node.state = .Clean
+			return
+		}
+		node.state = .Dirty
+	}
+	if node.state == .Dirty {
+		match node.recompute {
+			.Some(recomputeFn) => recomputeFn()
+			.None => {
+				node.state = .Clean
+			}
+		}
+	}
+}
+
+fun EffectNeedsUpdate(eff: ^GraphNode) -> Bool {
+	if eff.disposed { return false }
+	if eff.state == .Dirty { return true }
+	if eff.state == .Clean { return false }
+	for i in 0..eff.deps.Len() {
+		if let .Some(dep) = eff.deps.Get(i) {
+			EnsureUpdated(dep)
+			match eff.depVersions.Get(i) {
+				.Some(ver) => {
+					if dep.version != ver { return true }
+				}
+				.None => {
+					return true
+				}
+			}
+		}
+	}
+	eff.state = .Clean
+	false
+}
+
+fun FlushEffects() {
+	let rt = GetRuntime()
+	if rt.flushing { return }
+	rt.flushing = true
+	defer {
+		rt.flushing = false
+	}
+	var iterations: I64 = 0
+	for rt.pendingEffects.Len() > 0 {
+		if iterations >= MAX_FLUSH_ITERATIONS {
+			rt.cycleGuardHits += 1
+			for i in 0..rt.pendingEffects.Len() {
+				if let .Some(eff) = rt.pendingEffects.Get(i) {
+					eff.queued = false
+				}
+			}
+			rt.pendingEffects.Clear()
+			break
+		}
+		iterations += 1
+		var current: List[^GraphNode] = List.New()
+		for idx in 0..rt.pendingEffects.Len() {
+			if let .Some(eff) = rt.pendingEffects.Get(idx) {
+				current.Push(eff)
+			}
+		}
+		rt.pendingEffects.Clear()
+		for i in 0..current.Len() {
+			if let .Some(eff) = current.Get(i) {
+				eff.queued = false
+				if EffectNeedsUpdate(eff) {
+					if let .Some(runFn) = eff.runEffect {
+						runFn()
+					}
+				}
+			}
+		}
+	}
+}
+
+/// Batches multiple signal writes so downstream effects flush once when the
+/// outermost `Batch` completes. Supports arbitrary nesting.
+pub fun Batch(fn: () -> Unit) {
+	let rt = GetRuntime()
+	rt.batchDepth += 1
+	fn()
+	rt.batchDepth -= 1
+	if rt.batchDepth == 0 {
+		FlushEffects()
+	}
+}
+
+/// Batches multiple signal writes and returns the result of `fn`.
+pub fun BatchValue[T](fn: () -> T) -> T {
+	let rt = GetRuntime()
+	rt.batchDepth += 1
+	let res = fn()
+	rt.batchDepth -= 1
+	if rt.batchDepth == 0 {
+		FlushEffects()
+	}
+	res
+}
+
+/// Executes `fn` without registering any reactive dependencies on the
+/// currently active `Effect` or `Computed`.
+pub fun Untrack(fn: () -> Unit) {
+	let rt = GetRuntime()
+	let prev = rt.activeSub
+	rt.activeSub = .None
+	fn()
+	rt.activeSub = prev
+}
+
+/// Executes `fn` untracked and returns its value.
+pub fun UntrackValue[T](fn: () -> T) -> T {
+	let rt = GetRuntime()
+	let prev = rt.activeSub
+	rt.activeSub = .None
+	let res = fn()
+	rt.activeSub = prev
+	res
+}
+
+/// Returns the number of currently active (non-disposed) effects.
+pub fun ActiveEffectCount() -> I64 {
+	GetRuntime().activeEffects
+}
+
+/// Returns the number of currently active (non-disposed) user scopes.
+pub fun ActiveScopeCount() -> I64 {
+	GetRuntime().activeScopes
+}
+
+/// Returns how many times the effect flush cycle guard tripped.
+pub fun CycleGuardHits() -> I64 {
+	GetRuntime().cycleGuardHits
+}

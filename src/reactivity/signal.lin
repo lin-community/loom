@@ -1,0 +1,54 @@
+//! Reactive writable signal primitive (`Signal[T]`).
+
+struct SignalData[T] {
+	node: ^GraphNode
+	value: T
+}
+
+/// A reactive writable state container. Cheap to copy by handle.
+pub struct Signal[T] {
+	inner: ^SignalData[T]
+}
+
+def[T] Signal[T] {
+	/// Creates a new `Signal[T]` initialized with `initial`.
+	pub fun New(initial: T) -> Signal[T] {
+		let node = NewGraphNode(.Signal, .Clean)
+		Signal[T]{ inner: box SignalData[T]{ node: node; value: initial } }
+	}
+
+	/// Reads the signal's value and tracks it as a dependency if called
+	/// inside an active `Effect` or `Computed`.
+
+	pub fun Get(self) -> T {
+		TrackDep(self.inner.node)
+		self.inner.value
+	}
+
+	/// Reads the signal's value without establishing a reactive dependency.
+
+	pub fun Peek(self) -> T {
+		self.inner.value
+	}
+
+	/// Updates the signal's value and notifies downstream dependents.
+
+	pub fun Set(self, val: T) {
+		self.inner.value = val
+		self.inner.node.version += 1
+		PropagateDirty(self.inner.node)
+	}
+
+	/// Updates the signal's value using a transform function applied to the
+	/// current value (read without tracking).
+
+	pub fun Update(self, fn: (T) -> T) {
+		let next = fn(self.inner.value)
+		self.Set(next)
+	}
+}
+
+/// Convenience constructor for `Signal[T].New(initial)` with type inference.
+pub fun CreateSignal[T](initial: T) -> Signal[T] {
+	Signal[T].New(initial)
+}

@@ -1,0 +1,188 @@
+//! Hierarchical ownership scopes (`Scope` / `Owner`) for automatic cleanup of
+//! nested effects, child scopes, and `OnCleanup` callbacks.
+
+/// An ownership scope that tracks child scopes, effects, and cleanup callbacks.
+pub struct Scope {
+	inner: ^ScopeNode
+}
+
+fun NewScopeNode(parent: ?^ScopeNode, counted: Bool) -> ^ScopeNode {
+	let rt = GetRuntime()
+	var parentId: I64 = 0
+	if let .Some(p) = parent {
+		if !p.disposed {
+			parentId = p.id
+		}
+	}
+	let node = box ScopeNode{
+		id: NextId()
+		disposed: false
+		counted: counted
+		parentId: parentId
+		children: List.New()
+		effects: List.New()
+		cleanups: List.New()
+	}
+	rt.scopesById.Set(node.id, node)
+	if counted {
+		rt.activeScopes += 1
+	}
+	if let .Some(p) = parent {
+		if !p.disposed {
+			p.children.Push(node)
+		}
+	}
+	node
+}
+
+fun RunScopeCleanupsAndChildren(node: ^ScopeNode) {
+	// Dispose child scopes in reverse (LIFO) order.
+	var i = node.children.Len() - 1
+	for i >= 0 {
+		if let .Some(child) = node.children.Get(i) {
+			DisposeScopeNode(child)
+		}
+		i -= 1
+	}
+	node.children.Clear()
+
+	// Dispose owned effects in reverse (LIFO) order.
+	var j = node.effects.Len() - 1
+	for j >= 0 {
+		if let .Some(eff) = node.effects.Get(j) {
+			DisposeEffectNode(eff)
+		}
+		j -= 1
+	}
+	node.effects.Clear()
+
+	// Run cleanup callbacks in reverse (LIFO) order without tracking.
+	var k = node.cleanups.Len() - 1
+	for k >= 0 {
+		if let .Some(entry) = node.cleanups.Get(k) {
+			Untrack(entry.cb)
+		}
+		k -= 1
+	}
+	node.cleanups.Clear()
+}
+
+fun DisposeScopeNode(node: ^ScopeNode) {
+	if node.disposed { return }
+	node.disposed = true
+	let rt = GetRuntime()
+	if node.counted {
+		rt.activeScopes -= 1
+	}
+	RunScopeCleanupsAndChildren(node)
+	if node.parentId > 0 {
+		if let .Some(p) = rt.scopesById.Get(node.parentId) {
+			if !p.disposed {
+				RemoveScopeById(var p.children, node.id)
+			}
+		}
+		node.parentId = 0
+	}
+	_ = rt.scopesById.Delete(node.id)
+}
+
+def Scope {
+	/// Creates a new `Scope`. If called inside an active scope or effect,
+	/// the new scope is attached as its child and disposed with it.
+	pub fun New() -> Scope {
+		let rt = GetRuntime()
+		Scope{ inner: NewScopeNode(rt.activeScope, true) }
+	}
+
+	/// Creates a detached root `Scope` not attached to any enclosing scope.
+
+	pub fun NewDetached() -> Scope {
+		Scope{ inner: NewScopeNode(.None, true) }
+	}
+
+	/// Executes `fn` with this scope set as the active owner.
+
+	pub fun Run(self, fn: () -> Unit) {
+		let rt = GetRuntime()
+		let prev = rt.activeScope
+		rt.activeScope = .Some(self.inner)
+		fn()
+		rt.activeScope = prev
+	}
+
+	/// Executes `fn` with this scope set as the active owner and returns its value.
+
+	pub fun RunValue[T](self, fn: () -> T) -> T {
+		let rt = GetRuntime()
+		let prev = rt.activeScope
+		rt.activeScope = .Some(self.inner)
+		let res = fn()
+		rt.activeScope = prev
+		res
+	}
+
+	/// Recursively disposes all child scopes, owned effects, and `OnCleanup`
+	/// callbacks registered within this scope. Idempotent.
+
+	pub fun Dispose(self) {
+		DisposeScopeNode(self.inner)
+	}
+
+	/// Returns `true` if this scope has been disposed.
+
+	pub fun IsDisposed(self) -> Bool {
+		self.inner.disposed
+	}
+
+	/// Returns the unique identifier of this scope.
+
+	pub fun Id(self) -> I64 {
+		self.inner.id
+	}
+}
+
+/// Convenience alias for `Scope.New()`.
+pub fun CreateScope() -> Scope {
+	Scope.New()
+}
+
+/// Creates a detached root `Scope`, executes `fn(scope)` inside it, and
+/// returns the created `Scope`.
+pub fun CreateRoot(fn: (Scope) -> Unit) -> Scope {
+	let scope = Scope.NewDetached()
+	scope.Run(() => fn(scope))
+	scope
+}
+
+/// Runs `fn` inside the given `scope`.
+pub fun RunInScope(scope: Scope, fn: () -> Unit) {
+	scope.Run(fn)
+}
+
+/// Runs `fn` inside the given `scope` and returns its value.
+pub fun RunInScopeValue[T](scope: Scope, fn: () -> T) -> T {
+	scope.RunValue[T](fn)
+}
+
+/// Registers a cleanup callback on the currently active `Scope` or `Effect`.
+/// Cleanups run in LIFO order before an effect re-runs or when a scope disposes.
+pub fun OnCleanup(cb: () -> Unit) {
+	let rt = GetRuntime()
+	match rt.activeScope {
+		.Some(scope) => {
+			if !scope.disposed {
+				scope.cleanups.Push(box CleanupEntry{ cb: cb })
+			}
+		}
+		.None => {}
+	}
+}
+
+/// Returns the currently active `Scope`, if any.
+pub fun CurrentScope() -> ?Scope {
+	let rt = GetRuntime()
+	match rt.activeScope {
+		.Some(node) => .Some(Scope{ inner: node })
+		.None => .None
+	}
+}

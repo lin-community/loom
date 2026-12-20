@@ -1,0 +1,64 @@
+//! Lazy, cached, glitch-free derived signal (`Computed[T]`).
+
+struct ComputedData[T] {
+	node: ^GraphNode
+	computeFn: () -> T
+	value: ?T
+}
+
+/// A lazy, memoized derived reactive value with glitch-free diamond updates.
+pub struct Computed[T] {
+	inner: ^ComputedData[T]
+}
+
+def[T] Computed[T] {
+	/// Creates a new lazy `Computed[T]` derived from `fn`.
+	pub fun New(fn: () -> T) -> Computed[T] {
+		let node = NewGraphNode(.Computed, .Dirty)
+		let data = box ComputedData[T]{ node: node; computeFn: fn; value: .None }
+		node.recompute = .Some(() => {
+			let rt = GetRuntime()
+			node.computing = true
+			ClearDeps(node)
+			let prevSub = rt.activeSub
+			rt.activeSub = .Some(node)
+			defer {
+				rt.activeSub = prevSub
+				node.computing = false
+			}
+			let nextVal = data.computeFn()
+			data.value = .Some(nextVal)
+			node.version += 1
+			node.state = .Clean
+		})
+		Computed[T]{ inner: data }
+	}
+
+	/// Ensures the computed value is up to date, tracks it as a dependency
+	/// of the active subscriber, and returns the cached value.
+
+	pub fun Get(self) -> T {
+		EnsureUpdated(self.inner.node)
+		TrackDep(self.inner.node)
+		match self.inner.value {
+			.Some(v) => v
+			.None => panic "loom.reactivity: computed value uninitialized"
+		}
+	}
+
+	/// Ensures the computed value is up to date and returns it without
+	/// establishing a reactive dependency.
+
+	pub fun Peek(self) -> T {
+		EnsureUpdated(self.inner.node)
+		match self.inner.value {
+			.Some(v) => v
+			.None => panic "loom.reactivity: computed value uninitialized"
+		}
+	}
+}
+
+/// Convenience constructor for `Computed[T].New(fn)`.
+pub fun CreateComputed[T](fn: () -> T) -> Computed[T] {
+	Computed[T].New(fn)
+}

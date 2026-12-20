@@ -1,0 +1,11 @@
+[package]
+name = "todomvc"
+version = "0.1.0"
+entry = "src"
+description = "TodoMVC comprehensive example for Loom and Web."
+description_zh = "Loom 与 Web 的 TodoMVC 综合示例应用。"
+license = "Apache-2.0"
+
+[dependencies]
+loom = { path = "../.." }
+web = { path = "../../../web" }

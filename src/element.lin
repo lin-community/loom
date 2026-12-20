@@ -1,0 +1,453 @@
+//! Type-safe HTML element DSL builder with fine-grained reactive bindings and automatic listener cleanup.
+
+import std.strings
+import web.dom
+import loom.reactivity
+
+struct ElData {
+	tag: String
+	ops: List[(dom.NodeId) -> Unit]
+	children: List[View]
+}
+
+/// Fluent builder for an HTML element with fine-grained reactive bindings.
+pub struct El {
+	inner: ^ElData
+}
+
+/// Creates a new element builder for the given HTML tag name.
+pub fun Element(tag: String) -> El {
+	El{
+		inner: box ElData{
+		tag: tag
+		ops: List[(dom.NodeId) -> Unit].New()
+		children: List[View].New()
+	}
+	}
+}
+
+def El {
+	/// Converts this element builder into a mountable `View`.
+	pub fun Build(self) -> View {
+		let data = self.inner
+		View.New((parent: dom.NodeId, anchor: dom.NodeId) => {
+			let node = dom.CreateElement(data.tag)
+			for i in 0..data.ops.Len() {
+				if let .Some(op) = data.ops.Get(i) {
+					op(node)
+				}
+			}
+			let noAnchor = dom.NodeId.Invalid()
+			for j in 0..data.children.Len() {
+				if let .Some(child) = data.children.Get(j) {
+					_ = child.MountInto(node, noAnchor)
+				}
+			}
+			InsertNode(parent, node, anchor)
+			var out = List[dom.NodeId].New()
+			out.Push(node)
+			out
+		})
+	}
+
+	/// Alias for `Build()`.
+
+	pub fun ToView(self) -> View {
+		self.Build()
+	}
+
+	/// Appends a child `View`.
+
+	pub fun Child(self, child: View) -> El {
+		self.inner.children.Push(child)
+		self
+	}
+
+	/// Appends a child `El` builder (equivalent to `.Child(child.Build())`).
+
+	pub fun ChildEl(self, child: El) -> El {
+		self.inner.children.Push(child.Build())
+		self
+	}
+
+	/// Appends multiple child `View`s.
+
+	pub fun Children(self, views: List[View]) -> El {
+		for i in 0..views.Len() {
+			if let .Some(v) = views.Get(i) {
+				self.inner.children.Push(v)
+			}
+		}
+		self
+	}
+
+	/// Appends a static text node child.
+
+	pub fun Text(self, text: String) -> El {
+		self.inner.children.Push(Text(text))
+		self
+	}
+
+	/// Appends a reactive text node child that updates in-place.
+
+	pub fun DynText(self, fn: () -> String) -> El {
+		self.inner.children.Push(DynText(fn))
+		self
+	}
+
+	/// Sets a static HTML attribute.
+
+	pub fun Attr(self, name: String, value: String) -> El {
+		self.inner.ops.Push((node: dom.NodeId) => { dom.SetAttr(node, name, value) })
+		self
+	}
+
+	/// Binds a reactive optional HTML attribute (removes attribute when `.None`).
+
+	pub fun DynAttr(self, name: String, fn: () -> ?String) -> El {
+		self.inner.ops.Push((node: dom.NodeId) => {
+			_ = reactivity.Effect(() => {
+				match fn() {
+					.Some(v) => dom.SetAttr(node, name, v)
+					.None => dom.RemoveAttr(node, name)
+				}
+			})
+		})
+		self
+	}
+
+	/// Binds a reactive string HTML attribute.
+
+	pub fun DynAttrStr(self, name: String, fn: () -> String) -> El {
+		self.inner.ops.Push((node: dom.NodeId) => {
+			_ = reactivity.Effect(() => { dom.SetAttr(node, name, fn()) })
+		})
+		self
+	}
+
+	/// Sets the `id` attribute.
+
+	pub fun Id(self, id: String) -> El {
+		self.Attr("id", id)
+	}
+
+	/// Sets the `type` attribute.
+
+	pub fun Type(self, kind: String) -> El {
+		self.Attr("type", kind)
+	}
+
+	/// Sets the `placeholder` attribute.
+
+	pub fun Placeholder(self, text: String) -> El {
+		self.Attr("placeholder", text)
+	}
+
+	/// Sets the `href` attribute.
+
+	pub fun Href(self, url: String) -> El {
+		self.Attr("href", url)
+	}
+
+	/// Sets the `for` attribute (for `<label>`).
+
+	pub fun ForId(self, targetId: String) -> El {
+		self.Attr("for", targetId)
+	}
+
+	/// Adds one or more space-separated static CSS class names.
+
+	pub fun Class(self, classes: String) -> El {
+		self.inner.ops.Push((node: dom.NodeId) => {
+			let parts = classes.Split(" ")
+			for i in 0..parts.Len() {
+				if let .Some(raw) = parts.Get(i) {
+					let cls = raw.Trim()
+					if cls != "" {
+						dom.AddClass(node, cls)
+					}
+				}
+			}
+		})
+		self
+	}
+
+	/// Reactively toggles CSS class `name` based on `cond()`.
+
+	pub fun DynClass(self, name: String, cond: () -> Bool) -> El {
+		self.inner.ops.Push((node: dom.NodeId) => {
+			_ = reactivity.Effect(() => { dom.ToggleClass(node, name, cond()) })
+		})
+		self
+	}
+
+	/// Sets a static inline CSS style property.
+
+	pub fun Style(self, prop: String, value: String) -> El {
+		self.inner.ops.Push((node: dom.NodeId) => { dom.SetStyle(node, prop, value) })
+		self
+	}
+
+	/// Reactively sets (or removes when `""`) an inline CSS style property.
+
+	pub fun DynStyle(self, prop: String, fn: () -> String) -> El {
+		self.inner.ops.Push((node: dom.NodeId) => {
+			_ = reactivity.Effect(() => {
+				let v = fn()
+				if v == "" {
+					dom.RemoveStyle(node, prop)
+				} else {
+					dom.SetStyle(node, prop, v)
+				}
+			})
+		})
+		self
+	}
+
+	/// Sets the initial controlled `.value` property.
+
+	pub fun Value(self, value: String) -> El {
+		self.inner.ops.Push((node: dom.NodeId) => { dom.SetValue(node, value) })
+		self
+	}
+
+	/// Reactively updates the controlled `.value` property.
+
+	pub fun DynValue(self, fn: () -> String) -> El {
+		self.inner.ops.Push((node: dom.NodeId) => {
+			_ = reactivity.Effect(() => { dom.SetValue(node, fn()) })
+		})
+		self
+	}
+
+	/// Sets the initial controlled `.checked` property.
+
+	pub fun Checked(self, checked: Bool) -> El {
+		self.inner.ops.Push((node: dom.NodeId) => { dom.SetChecked(node, checked) })
+		self
+	}
+
+	/// Reactively updates the controlled `.checked` property.
+
+	pub fun DynChecked(self, fn: () -> Bool) -> El {
+		self.inner.ops.Push((node: dom.NodeId) => {
+			_ = reactivity.Effect(() => { dom.SetChecked(node, fn()) })
+		})
+		self
+	}
+
+	/// Sets the `.disabled` property.
+
+	pub fun Disabled(self, disabled: Bool) -> El {
+		self.inner.ops.Push((node: dom.NodeId) => { dom.SetDisabled(node, disabled) })
+		self
+	}
+
+	/// Reactively updates the `.disabled` property.
+
+	pub fun DynDisabled(self, fn: () -> Bool) -> El {
+		self.inner.ops.Push((node: dom.NodeId) => {
+			_ = reactivity.Effect(() => { dom.SetDisabled(node, fn()) })
+		})
+		self
+	}
+
+	/// Registers a DOM event listener with automatic cleanup when the enclosing `Scope` disposes.
+
+	pub fun On(self, eventType: String, handler: (dom.Event) -> Unit) -> El {
+		self.inner.ops.Push((node: dom.NodeId) => {
+			let evId = dom.Listen(node, eventType, handler)
+			reactivity.OnCleanup(() => dom.Unlisten(evId))
+		})
+		self
+	}
+
+	/// Registers a `"click"` listener.
+
+	pub fun OnClick(self, handler: (dom.Event) -> Unit) -> El {
+		self.On("click", handler)
+	}
+
+	/// Registers a `"dblclick"` listener.
+
+	pub fun OnDblClick(self, handler: (dom.Event) -> Unit) -> El {
+		self.On("dblclick", handler)
+	}
+
+	/// Registers an `"input"` listener.
+
+	pub fun OnInput(self, handler: (dom.Event) -> Unit) -> El {
+		self.On("input", handler)
+	}
+
+	/// Registers a `"change"` listener.
+
+	pub fun OnChange(self, handler: (dom.Event) -> Unit) -> El {
+		self.On("change", handler)
+	}
+
+	/// Registers a `"keydown"` listener.
+
+	pub fun OnKeyDown(self, handler: (dom.Event) -> Unit) -> El {
+		self.On("keydown", handler)
+	}
+
+	/// Registers a `"keyup"` listener.
+
+	pub fun OnKeyUp(self, handler: (dom.Event) -> Unit) -> El {
+		self.On("keyup", handler)
+	}
+
+	/// Registers a `"submit"` listener.
+
+	pub fun OnSubmit(self, handler: (dom.Event) -> Unit) -> El {
+		self.On("submit", handler)
+	}
+
+	/// Two-way binding for text/input `.value` synchronized with `sig`.
+
+	pub fun ModelValue(self, sig: reactivity.Signal[String]) -> El {
+		self.inner.ops.Push((node: dom.NodeId) => {
+			_ = reactivity.Effect(() => {
+				let v = sig.Get()
+				if dom.GetValue(node) != v {
+					dom.SetValue(node, v)
+				}
+			})
+			let evId = dom.Listen(node, "input", (ev: dom.Event) => {
+				if sig.Peek() != ev.value {
+					sig.Set(ev.value)
+				}
+			})
+			reactivity.OnCleanup(() => dom.Unlisten(evId))
+		})
+		self
+	}
+
+	/// Two-way binding for checkbox/radio `.checked` synchronized with `sig`.
+
+	pub fun ModelChecked(self, sig: reactivity.Signal[Bool]) -> El {
+		self.inner.ops.Push((node: dom.NodeId) => {
+			_ = reactivity.Effect(() => {
+				let c = sig.Get()
+				if dom.GetChecked(node) != c {
+					dom.SetChecked(node, c)
+				}
+			})
+			let evId = dom.Listen(node, "change", (ev: dom.Event) => {
+				if sig.Peek() != ev.checked {
+					sig.Set(ev.checked)
+				}
+			})
+			reactivity.OnCleanup(() => dom.Unlisten(evId))
+		})
+		self
+	}
+
+	/// Alias for `ModelValue`.
+
+	pub fun Model(self, sig: reactivity.Signal[String]) -> El {
+		self.ModelValue(sig)
+	}
+
+	/// Invokes `cb(node)` when this element is created and mounted.
+
+	pub fun Ref(self, cb: (dom.NodeId) -> Unit) -> El {
+		self.inner.ops.Push(cb)
+		self
+	}
+}
+
+// Common HTML tag helpers
+
+pub fun Div() -> El {
+	Element("div")
+}
+
+pub fun Span() -> El {
+	Element("span")
+}
+
+pub fun Button() -> El {
+	Element("button")
+}
+
+pub fun Input() -> El {
+	Element("input")
+}
+
+pub fun Ul() -> El {
+	Element("ul")
+}
+
+pub fun Ol() -> El {
+	Element("ol")
+}
+
+pub fun Li() -> El {
+	Element("li")
+}
+
+pub fun Label() -> El {
+	Element("label")
+}
+
+pub fun A() -> El {
+	Element("a")
+}
+
+pub fun Header() -> El {
+	Element("header")
+}
+
+pub fun Section() -> El {
+	Element("section")
+}
+
+pub fun Footer() -> El {
+	Element("footer")
+}
+
+pub fun MainEl() -> El {
+	Element("main")
+}
+
+pub fun Nav() -> El {
+	Element("nav")
+}
+
+pub fun Form() -> El {
+	Element("form")
+}
+
+pub fun P() -> El {
+	Element("p")
+}
+
+pub fun H1() -> El {
+	Element("h1")
+}
+
+pub fun H2() -> El {
+	Element("h2")
+}
+
+pub fun H3() -> El {
+	Element("h3")
+}
+
+pub fun Strong() -> El {
+	Element("strong")
+}
+
+pub fun Em() -> El {
+	Element("em")
+}
+
+pub fun Hr() -> El {
+	Element("hr")
+}
+
+pub fun Br() -> El {
+	Element("br")
+}

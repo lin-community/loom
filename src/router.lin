@@ -1,0 +1,240 @@
+//! Lightweight Hash and History router with reactive current path and `:param` matching.
+
+import std.strings
+import web.dom
+import web.window
+import loom.reactivity
+
+/// Routing mode supported by `Router`.
+pub enum RouteMode {
+	Hash
+	History
+}
+
+/// Result of matching a route pattern against a normalized path.
+pub struct RouteMatch {
+	pub matched: Bool
+	pub path: String
+	pub params: Map[String, String]
+}
+
+def RouteMatch {
+	/// Returns the captured value for parameter `name`, if present.
+	pub fun Param(self, name: String) -> ?String {
+		self.params.Get(name)
+	}
+}
+
+/// Normalizes a hash or pathname into a canonical path starting with `"/"`.
+/// Examples: `""` -> `"/"`, `"#"` -> `"/"`, `"#/active"` -> `"/active"`, `"/all/"` -> `"/all"`.
+pub fun NormalizeRoutePath(raw: String) -> String {
+	var s = raw.Trim()
+	if s.Len() > 0 && s.Slice(0, 1) == "#" {
+		s = s.Slice(1, s.Len())
+	}
+	if s == "" || s == "/" { return "/" }
+	if s.Slice(0, 1) != "/" {
+		s = "/" + s
+	}
+	for s.Len() > 1 && s.Slice(s.Len() - 1, s.Len()) == "/" {
+		s = s.Slice(0, s.Len() - 1)
+	}
+	s
+}
+
+fun SplitRouteSegments(path: String) -> List[String] {
+	let norm = NormalizeRoutePath(path)
+	var segs = List[String].New()
+	if norm == "/" { return segs }
+	let body = norm.Slice(1, norm.Len())
+	let parts = body.Split("/")
+	for i in 0..parts.Len() {
+		if let .Some(p) = parts.Get(i) {
+			if p != "" {
+				segs.Push(p)
+			}
+		}
+	}
+	segs
+}
+
+/// Matches `pattern` (e.g. `"/active"`, `"/users/:id"`, `"*"`) against `path`.
+pub fun MatchRoute(pattern: String, path: String) -> RouteMatch {
+	let normPath = NormalizeRoutePath(path)
+	var params = Map[String, String].New()
+
+	let trimmedPat = pattern.Trim()
+	if trimmedPat == "*" || trimmedPat == "/*" {
+		return RouteMatch{ matched: true; path: normPath; params: params }
+	}
+
+	let patSegs = SplitRouteSegments(trimmedPat)
+	let pathSegs = SplitRouteSegments(normPath)
+
+	if patSegs.Len() != pathSegs.Len() {
+		return RouteMatch{ matched: false; path: normPath; params: params }
+	}
+
+	for i in 0..patSegs.Len() {
+		var pSeg = ""
+		var vSeg = ""
+		if let .Some(a) = patSegs.Get(i) {
+			pSeg = a
+		}
+		if let .Some(b) = pathSegs.Get(i) {
+			vSeg = b
+		}
+		if pSeg == "*" { continue }
+		if pSeg.Len() > 0 && pSeg.Slice(0, 1) == ":" {
+			let paramName = pSeg.Slice(1, pSeg.Len())
+			params.Set(paramName, vSeg)
+		} else if pSeg != vSeg {
+			return RouteMatch{ matched: false; path: normPath; params: Map[String, String].New() }
+		}
+	}
+
+	RouteMatch{ matched: true; path: normPath; params: params }
+}
+
+struct RouterData {
+	mode: RouteMode
+	pathSig: reactivity.Signal[String]
+	hashListener: dom.EventId
+	disposed: Bool
+}
+
+/// Reactive client-side router supporting Hash (`#/path`) and History (`/path`) modes.
+pub struct Router {
+	inner: ^RouterData
+}
+
+def Router {
+	/// Creates a Hash-mode router synchronized with `window.GetHash()` and `window.OnHashChange`.
+	/// If created inside an active `reactivity.Scope`, automatically unsubscribes on scope disposal.
+	pub fun Hash() -> Router {
+		let initial = NormalizeRoutePath(window.GetHash())
+		let sig = reactivity.CreateSignal(initial)
+		let data = box RouterData{
+			mode: .Hash
+			pathSig: sig
+			hashListener: dom.EventId.Invalid()
+			disposed: false
+		}
+		let listenerId = window.OnHashChange((newHash: String) => {
+			let norm = NormalizeRoutePath(newHash)
+			if data.pathSig.Peek() != norm {
+				data.pathSig.Set(norm)
+			}
+		})
+		data.hashListener = listenerId
+		let router = Router{ inner: data }
+		reactivity.OnCleanup(() => router.Dispose())
+		router
+	}
+
+	/// Creates a History-mode router synchronized with `window.GetPathname()`.
+
+	pub fun History() -> Router {
+		let initial = NormalizeRoutePath(window.GetPathname())
+		let sig = reactivity.CreateSignal(initial)
+		let data = box RouterData{
+			mode: .History
+			pathSig: sig
+			hashListener: dom.EventId.Invalid()
+			disposed: false
+		}
+		Router{ inner: data }
+	}
+
+	/// Reactively reads the current normalized route path.
+
+	pub fun Path(self) -> String {
+		self.inner.pathSig.Get()
+	}
+
+	/// Reads the current normalized route path without tracking dependencies.
+
+	pub fun PeekPath(self) -> String {
+		self.inner.pathSig.Peek()
+	}
+
+	/// Returns the underlying `Signal[String]` for the current path.
+
+	pub fun PathSignal(self) -> reactivity.Signal[String] {
+		self.inner.pathSig
+	}
+
+	/// Navigates to `path` and updates browser location + reactive signal.
+
+	pub fun Navigate(self, path: String) {
+		let norm = NormalizeRoutePath(path)
+		match self.inner.mode {
+			.Hash => {
+				window.SetHash("#" + norm)
+			}
+			.History => {
+				window.SetPathname(norm)
+			}
+		}
+		if self.inner.pathSig.Peek() != norm {
+			self.inner.pathSig.Set(norm)
+		}
+	}
+
+	/// Reactively matches `pattern` against the current route path.
+
+	pub fun Match(self, pattern: String) -> RouteMatch {
+		MatchRoute(pattern, self.Path())
+	}
+
+	/// Reactively returns true if `pattern` matches the current route path.
+
+	pub fun IsActive(self, pattern: String) -> Bool {
+		MatchRoute(pattern, self.Path()).matched
+	}
+
+	/// Reactively extracts route parameter `name` when matching `pattern`.
+
+	pub fun Param(self, pattern: String, name: String) -> ?String {
+		MatchRoute(pattern, self.Path()).Param(name)
+	}
+
+	/// Formats a navigation `href` string for `path` according to this router's mode.
+
+	pub fun HrefFor(self, path: String) -> String {
+		let norm = NormalizeRoutePath(path)
+		match self.inner.mode {
+			.Hash => "#" + norm
+			.History => norm
+		}
+	}
+
+	/// Unregisters any window listeners attached by this router. Idempotent.
+
+	pub fun Dispose(self) {
+		if self.inner.disposed { return }
+		self.inner.disposed = true
+		if self.inner.hashListener.IsValid() {
+			window.OffHashChange(self.inner.hashListener)
+			self.inner.hashListener = dom.EventId.Invalid()
+		}
+	}
+}
+
+/// Convenience constructor for a Hash-mode `Router`.
+pub fun CreateHashRouter() -> Router {
+	Router.Hash()
+}
+
+/// Convenience constructor for a History-mode `Router`.
+pub fun CreateHistoryRouter() -> Router {
+	Router.History()
+}
+
+/// Builds an `<a>` element bound to `router` that navigates to `to` on click.
+pub fun Link(router: Router, to: String, label: String) -> El {
+	A().Href(router.HrefFor(to)).Text(label).OnClick((ev: dom.Event) => {
+		_ = ev
+		router.Navigate(to)
+	})
+}

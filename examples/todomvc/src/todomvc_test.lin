@@ -1,0 +1,259 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.strings
+import std.testing
+import web
+import web.dom
+import web.window
+import loom
+import loom.reactivity
+
+fun ElementChildren(parent: dom.NodeId) -> List[dom.NodeId] {
+	let all = dom.Children(parent)
+	var out = List[dom.NodeId].New()
+	for i in 0..all.Len() {
+		if let .Some(n) = all.Get(i) {
+			if dom.NodeKind(n) == "element" {
+				out.Push(n)
+			}
+		}
+	}
+	out
+}
+
+fun MustQuery(t: ^testing.Test, selector: String) -> dom.NodeId {
+	match dom.QuerySelector(selector) {
+		.Some(n) => n
+		.None => {
+			t.Fail("expected selector to match: ${selector}")
+			dom.NodeId.Invalid()
+		}
+	}
+}
+
+fun MustQueryIn(t: ^testing.Test, root: dom.NodeId, selector: String) -> dom.NodeId {
+	let list = dom.QuerySelectorAll(root, selector)
+	match list.Get(0) {
+		.Some(n) => n
+		.None => {
+			t.Fail("expected selector in root to match: ${selector}")
+			dom.NodeId.Invalid()
+		}
+	}
+}
+
+@Test
+fun TestTodoMvcSsrRenderToStringZeroLeak(t: ^testing.Test) {
+	web.Reset()
+	let baseEffects = reactivity.ActiveEffectCount()
+	let baseScopes = reactivity.ActiveScopeCount()
+	let baseListeners = dom.ActiveListenerCount()
+	let baseHashListeners = window.ActiveHashListenerCount()
+
+	let html = RenderTodoSsr()
+
+	t.Assert(html.Contains("id=\"todomvc-app\""))
+	t.Assert(html.Contains("id=\"app-title\""))
+	t.Assert(html.Contains("todos"))
+	t.Assert(html.Contains("Total: 2"))
+	t.Assert(html.Contains("Active: 2"))
+	t.Assert(html.Contains("Completed: 0"))
+	t.Assert(html.Contains("Learn Lin"))
+	t.Assert(html.Contains("Build with Loom"))
+	t.Assert(html.Contains("href=\"#/all\""))
+	t.Assert(html.Contains("href=\"#/active\""))
+	t.Assert(html.Contains("href=\"#/completed\""))
+
+	// RenderToString must dispose its temporary scope completely.
+	t.Equal(reactivity.ActiveEffectCount(), baseEffects)
+	t.Equal(reactivity.ActiveScopeCount(), baseScopes)
+	t.Equal(dom.ActiveListenerCount(), baseListeners)
+	t.Equal(window.ActiveHashListenerCount(), baseHashListeners)
+}
+
+@Test
+fun TestTodoMvcFullFlowKeyedReuseAndZeroLeak(t: ^testing.Test) {
+	web.Reset()
+	let preEffects = reactivity.ActiveEffectCount()
+	let preScopes = reactivity.ActiveScopeCount()
+	let preListeners = dom.ActiveListenerCount()
+	let preHashListeners = window.ActiveHashListenerCount()
+
+	let root = dom.DocumentBody()
+	let handle = MountTodoApp(root)
+
+	// 1. Initial empty state
+	let emptyNode = MustQuery(t, "#empty-state")
+	t.Assert(dom.GetText(emptyNode).Contains("No todos yet"))
+	t.Assert(dom.QuerySelector("#todo-list") == .None)
+	t.Assert(dom.QuerySelector("#clear-completed") == .None)
+	t.Equal(dom.GetText(MustQuery(t, "#stat-total")), "Total: 0")
+	t.Equal(dom.GetText(MustQuery(t, "#stat-active")), "Active: 0")
+	t.Equal(dom.GetText(MustQuery(t, "#stat-completed")), "Completed: 0")
+	t.Equal(dom.GetText(MustQuery(t, "#stat-filter")), "Filter: all")
+
+	// Capture 0-item mounted baseline for leak checks later.
+	let zeroItemEffects = reactivity.ActiveEffectCount()
+	let zeroItemScopes = reactivity.ActiveScopeCount()
+	let zeroItemListeners = dom.ActiveListenerCount()
+	t.Equal(window.ActiveHashListenerCount(), preHashListeners + 1)
+
+	// 2. Add 3 todos: 1 via Enter key, 2 via Add button click
+	let inputNode = MustQuery(t, "#new-todo")
+	let addBtn = MustQuery(t, "#add-btn")
+
+	dom.DispatchInput(inputNode, "Buy milk")
+	t.Equal(dom.GetValue(inputNode), "Buy milk")
+	dom.DispatchKeyDown(inputNode, "Enter")
+	t.Equal(dom.GetValue(inputNode), "")
+
+	dom.DispatchInput(inputNode, "Write Loom")
+	dom.DispatchClick(addBtn)
+	t.Equal(dom.GetValue(inputNode), "")
+
+	dom.DispatchInput(inputNode, "Ship E2E")
+	dom.DispatchClick(addBtn)
+	t.Equal(dom.GetValue(inputNode), "")
+
+	// Empty state unmounted, list mounted with 3 items
+	t.Assert(dom.QuerySelector("#empty-state") == .None)
+	let listNode = MustQuery(t, "#todo-list")
+	let initialRows = ElementChildren(listNode)
+	t.Equal(initialRows.Len(), 3)
+
+	let li1 = MustQuery(t, "#todo-1")
+	let li2 = MustQuery(t, "#todo-2")
+	let li3 = MustQuery(t, "#todo-3")
+	let li1Raw = li1.raw
+	let li2Raw = li2.raw
+	let li3Raw = li3.raw
+
+	t.Equal(dom.GetText(MustQuery(t, "#stat-total")), "Total: 3")
+	t.Equal(dom.GetText(MustQuery(t, "#stat-active")), "Active: 3")
+	t.Equal(dom.GetText(MustQuery(t, "#stat-completed")), "Completed: 0")
+	t.Equal(dom.GetText(MustQuery(t, "#todo-count")), "3 items left")
+
+	// 3. Toggle #todo-2 completed -> verify stats, ShowWhen(#clear-completed), and NodeId reuse
+	let toggle2 = MustQueryIn(t, li2, ".toggle")
+	dom.DispatchCheck(toggle2, true)
+	t.Assert(dom.HasClass(li2, "completed"))
+	t.Equal(dom.GetText(MustQuery(t, "#stat-active")), "Active: 2")
+	t.Equal(dom.GetText(MustQuery(t, "#stat-completed")), "Completed: 1")
+	t.Equal(dom.GetText(MustQuery(t, "#todo-count")), "2 items left")
+	let clearBtn = MustQuery(t, "#clear-completed")
+	t.Equal(dom.GetText(clearBtn), "Clear completed (1)")
+
+	// Verify existing NodeIds did not change after toggle
+	t.Equal(MustQuery(t, "#todo-1").raw, li1Raw)
+	t.Equal(MustQuery(t, "#todo-2").raw, li2Raw)
+	t.Equal(MustQuery(t, "#todo-3").raw, li3Raw)
+
+	// 4. Inline edit #todo-1 (dblclick -> input -> Enter) -> verify edit ShowWhen cleanup & NodeId reuse
+	let listenersBeforeEdit = dom.ActiveListenerCount()
+	let effectsBeforeEdit = reactivity.ActiveEffectCount()
+	let label1 = MustQueryIn(t, li1, ".todo-label")
+	dom.DispatchDblClick(label1)
+	let editInput = MustQueryIn(t, li1, ".edit-input")
+	t.Equal(dom.GetValue(editInput), "Buy milk")
+	t.Assert(dom.ActiveListenerCount() > listenersBeforeEdit)
+	dom.DispatchInput(editInput, "Buy oat milk")
+	dom.DispatchKeyDown(editInput, "Enter")
+	t.Equal(dom.GetText(label1), "Buy oat milk")
+	t.Equal(dom.QuerySelectorAll(li1, ".edit-input").Len(), 0)
+	t.Equal(MustQuery(t, "#todo-1").raw, li1Raw)
+	// Edit sub-scope cleaned up cleanly
+	t.Equal(dom.ActiveListenerCount(), listenersBeforeEdit)
+	t.Equal(reactivity.ActiveEffectCount(), effectsBeforeEdit)
+
+	// 5. Add 4th item -> existing 1,2,3 NodeIds strictly reused
+	dom.DispatchInput(inputNode, "Verify zero leaks")
+	dom.DispatchClick(addBtn)
+	let li4 = MustQuery(t, "#todo-4")
+	let li4Raw = li4.raw
+	t.Equal(MustQuery(t, "#todo-1").raw, li1Raw)
+	t.Equal(MustQuery(t, "#todo-2").raw, li2Raw)
+	t.Equal(MustQuery(t, "#todo-3").raw, li3Raw)
+
+	// 6. Sort/Reverse via #sort-toggle -> DOM order flips AND all 4 NodeIds strictly reused
+	let sortBtn = MustQuery(t, "#sort-toggle")
+	dom.DispatchClick(sortBtn)
+	t.Equal(dom.GetText(sortBtn), "Order: Desc")
+	let descRows = ElementChildren(listNode)
+	t.Equal(descRows.Len(), 4)
+	t.Equal((descRows.Get(0) ?? dom.NodeId.Invalid()).raw, li4Raw)
+	t.Equal((descRows.Get(1) ?? dom.NodeId.Invalid()).raw, li3Raw)
+	t.Equal((descRows.Get(2) ?? dom.NodeId.Invalid()).raw, li2Raw)
+	t.Equal((descRows.Get(3) ?? dom.NodeId.Invalid()).raw, li1Raw)
+
+	// Restore ascending order -> still exact same NodeIds
+	dom.DispatchClick(sortBtn)
+	t.Equal(dom.GetText(sortBtn), "Order: Asc")
+	let ascRows = ElementChildren(listNode)
+	t.Equal((ascRows.Get(0) ?? dom.NodeId.Invalid()).raw, li1Raw)
+	t.Equal((ascRows.Get(1) ?? dom.NodeId.Invalid()).raw, li2Raw)
+	t.Equal((ascRows.Get(2) ?? dom.NodeId.Invalid()).raw, li3Raw)
+	t.Equal((ascRows.Get(3) ?? dom.NodeId.Invalid()).raw, li4Raw)
+
+	// 7. Hash router filtering (#/active, #/completed, #/all) with keyed NodeId reuse
+	window.DispatchHashChange("#/active")
+	t.Equal(dom.GetText(MustQuery(t, "#stat-filter")), "Filter: active")
+	t.Assert(dom.HasClass(MustQuery(t, "#filter-active"), "selected"))
+	let activeRows = ElementChildren(listNode)
+	t.Equal(activeRows.Len(), 3)
+	t.Equal((activeRows.Get(0) ?? dom.NodeId.Invalid()).raw, li1Raw)
+	t.Equal((activeRows.Get(1) ?? dom.NodeId.Invalid()).raw, li3Raw)
+	t.Equal((activeRows.Get(2) ?? dom.NodeId.Invalid()).raw, li4Raw)
+
+	window.DispatchHashChange("#/completed")
+	t.Equal(dom.GetText(MustQuery(t, "#stat-filter")), "Filter: completed")
+	t.Assert(dom.HasClass(MustQuery(t, "#filter-completed"), "selected"))
+	let completedRows = ElementChildren(listNode)
+	t.Equal(completedRows.Len(), 1)
+	let li2AfterCompleted = completedRows.Get(0) ?? dom.NodeId.Invalid()
+	t.Equal(dom.GetAttr(li2AfterCompleted, "data-id") ?? "", "2")
+
+	window.DispatchHashChange("#/all")
+	t.Equal(dom.GetText(MustQuery(t, "#stat-filter")), "Filter: all")
+	t.Assert(dom.HasClass(MustQuery(t, "#filter-all"), "selected"))
+	let allRows = ElementChildren(listNode)
+	t.Equal(allRows.Len(), 4)
+	// Item 2 was already mounted in #/completed so switching to #/all must reuse its NodeId!
+	t.Equal((allRows.Get(1) ?? dom.NodeId.Invalid()).raw, li2AfterCompleted.raw)
+
+	// 8. Delete item 4 & verify listener/effect counts strictly drop and no stale trigger fires
+	let listeners4 = dom.ActiveListenerCount()
+	let effects4 = reactivity.ActiveEffectCount()
+	let delBtn4 = MustQueryIn(t, MustQuery(t, "#todo-4"), ".destroy")
+	dom.DispatchClick(delBtn4)
+	t.Equal(ElementChildren(listNode).Len(), 3)
+	t.Assert(dom.ActiveListenerCount() < listeners4)
+	t.Assert(reactivity.ActiveEffectCount() < effects4)
+	// Dispatching click on old deleted destroy button must be a no-op
+	dom.DispatchClick(delBtn4)
+	t.Equal(ElementChildren(listNode).Len(), 3)
+
+	// 9. Clear completed -> removes item 2 and unmounts #clear-completed
+	let listeners3 = dom.ActiveListenerCount()
+	let effects3 = reactivity.ActiveEffectCount()
+	dom.DispatchClick(MustQuery(t, "#clear-completed"))
+	t.Equal(ElementChildren(listNode).Len(), 2)
+	t.Assert(dom.QuerySelector("#clear-completed") == .None)
+	t.Assert(dom.ActiveListenerCount() < listeners3)
+	t.Assert(reactivity.ActiveEffectCount() < effects3)
+
+	// 10. Delete remaining 2 items -> Show flips back to #empty-state and counts return to 0-item baseline!
+	dom.DispatchClick(MustQueryIn(t, MustQuery(t, "#todo-1"), ".destroy"))
+	dom.DispatchClick(MustQueryIn(t, MustQuery(t, "#todo-3"), ".destroy"))
+	t.Assert(dom.QuerySelector("#empty-state") != .None)
+	t.Assert(dom.QuerySelector("#todo-list") == .None)
+	t.Equal(reactivity.ActiveEffectCount(), zeroItemEffects)
+	t.Equal(reactivity.ActiveScopeCount(), zeroItemScopes)
+	t.Equal(dom.ActiveListenerCount(), zeroItemListeners)
+
+	// 11. Unmount entire app -> all effects, scopes, DOM listeners, and hash listeners return to pre-mount baseline!
+	handle.Unmount()
+	t.Equal(reactivity.ActiveEffectCount(), preEffects)
+	t.Equal(reactivity.ActiveScopeCount(), preScopes)
+	t.Equal(dom.ActiveListenerCount(), preListeners)
+	t.Equal(window.ActiveHashListenerCount(), preHashListeners)
+}

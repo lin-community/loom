@@ -1,0 +1,364 @@
+//! Fine-grained reactive control flow: `Show` (conditional branch with Scope lifecycle)
+//! and `For` (true keyed list reconciliation with LIS minimal DOM moves and NodeId/Scope reuse).
+
+import web.dom
+import loom.reactivity
+
+struct ShowState {
+	initialized: Bool
+	showing: Bool
+	hasScope: Bool
+	branchScope: reactivity.Scope
+	branchNodes: List[dom.NodeId]
+}
+
+fun DisposeShowBranch(st: ^ShowState) {
+	if st.hasScope {
+		st.hasScope = false
+		st.branchScope.Dispose()
+	}
+	for i in 0..st.branchNodes.Len() {
+		if let .Some(n) = st.branchNodes.Get(i) {
+			dom.RemoveNode(n)
+		}
+	}
+	st.branchNodes.Clear()
+}
+
+/// Conditionally mounts `render()` when `cond()` is true or `fallback()` when false,
+/// anchored by a Comment node. Switching branches automatically disposes the previous
+/// branch's `Scope` (cleaning up all nested `Effect`s and DOM event listeners) before
+/// mounting the new branch.
+pub fun Show(cond: () -> Bool, render: () -> View, fallback: () -> View) -> View {
+	View.New((parent: dom.NodeId, anchor: dom.NodeId) => {
+		let endAnchor = dom.CreateComment("show")
+		InsertNode(parent, endAnchor, anchor)
+
+		let st = box ShowState{
+			initialized: false
+			showing: false
+			hasScope: false
+			branchScope: reactivity.Scope.NewDetached()
+			branchNodes: List[dom.NodeId].New()
+		}
+		// Dispose the unused placeholder scope immediately so ActiveScopeCount stays exact.
+		st.branchScope.Dispose()
+
+		reactivity.OnCleanup(() => { DisposeShowBranch(st) })
+
+		_ = reactivity.Effect(() => {
+
+			let next = cond()
+			if st.initialized && st.showing == next { return }
+			reactivity.Untrack(() => {
+				DisposeShowBranch(st)
+				st.initialized = true
+				st.showing = next
+				let childScope = reactivity.Scope.NewDetached()
+				st.branchScope = childScope
+				st.hasScope = true
+				let view = childScope.RunValue[View](() => {
+					if next {
+						render()
+					} else {
+						fallback()
+					}
+				})
+				let mounted = childScope.RunValue[List[dom.NodeId]](() => { view.MountInto(parent, endAnchor) })
+				st.branchNodes = mounted
+			})
+		})
+
+		var out = List[dom.NodeId].New()
+		out.Push(endAnchor)
+		out
+	})
+}
+
+/// Convenience conditional view without a fallback branch.
+pub fun ShowWhen(cond: () -> Bool, render: () -> View) -> View {
+	Show(cond, render, () => Empty())
+}
+
+// ============================================================================
+// Keyed `For` List Reconciliation (with LIS minimal DOM moves)
+// ============================================================================
+
+struct KeyedEntry[T] {
+	key: String
+	scope: reactivity.Scope
+	nodes: List[dom.NodeId]
+	oldIndex: I64
+	isNew: Bool
+	kept: Bool
+	pendingView: ?View
+}
+
+struct ForState[T] {
+	entries: List[^KeyedEntry[T]]
+}
+
+/// Computes a boolean mask of length `seq.Len()` marking indices belonging to a
+/// Longest Increasing Subsequence (ignoring entries with value < 0).
+fun ComputeLisMask(seq: List[I64]) -> List[Bool] {
+	let n = seq.Len()
+	var mask = List[Bool].New()
+	for _ in 0..n {
+		mask.Push(false)
+	}
+	if n == 0 { return mask }
+
+	var tails = List[I64].New()
+	var prev = List[I64].New()
+	for _ in 0..n {
+		prev.Push(-1)
+	}
+
+	for i in 0..n {
+		var val = -1
+		if let .Some(v) = seq.Get(i) {
+			val = v
+		}
+		if val < 0 { continue }
+		var lo = 0
+		var hi = tails.Len()
+		for lo < hi {
+			let mid = (lo + hi) / 2
+			var midIdx = 0
+			if let .Some(idx) = tails.Get(mid) {
+				midIdx = idx
+			}
+			var midVal = -1
+			if let .Some(v) = seq.Get(midIdx) {
+				midVal = v
+			}
+			if midVal < val {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		if lo > 0 {
+			if let .Some(pIdx) = tails.Get(lo - 1) {
+				prev.Set(i, pIdx)
+			}
+		}
+		if lo == tails.Len() {
+			tails.Push(i)
+		} else {
+			tails.Set(lo, i)
+		}
+	}
+
+	if tails.Len() > 0 {
+		if let .Some(last) = tails.Get(tails.Len() - 1) {
+			var cur = last
+			for cur >= 0 {
+				mask.Set(cur, true)
+				if let .Some(p) = prev.Get(cur) {
+					cur = p
+				} else {
+					cur = -1
+				}
+			}
+		}
+	}
+
+	mask
+}
+
+/// Checks whether `nodes` are already positioned contiguously immediately before `nextAnchor`.
+fun IsAlreadyBefore(nodes: List[dom.NodeId], nextAnchor: dom.NodeId) -> Bool {
+	let count = nodes.Len()
+	if count == 0 { return true }
+	var expectedNext = nextAnchor
+	var idx = count - 1
+	for idx >= 0 {
+		if let .Some(n) = nodes.Get(idx) {
+			match dom.NextSibling(n) {
+				.Some(sib) => {
+					if sib != expectedNext { return false }
+				}
+				.None => {
+					return false
+				}
+			}
+			expectedNext = n
+		}
+		idx -= 1
+	}
+	true
+}
+
+/// Keyed reactive list renderer.
+///
+/// Reconciles `items()` by `keyFn(item)`:
+/// - Existing keys reuse their DOM nodes (`NodeId` unchanged) and `Scope` without rebuilding.
+/// - Removed keys have their `Scope` disposed (cleaning up nested Effects & DOM listeners)
+///   and their DOM nodes removed.
+/// - Reordered items perform minimal DOM moves guided by Longest Increasing Subsequence (LIS).
+pub fun For[T](items: () -> List[T], keyFn: (T) -> String, render: (T) -> View) -> View {
+	View.New((parent: dom.NodeId, anchor: dom.NodeId) => {
+		let endAnchor = dom.CreateComment("for")
+		InsertNode(parent, endAnchor, anchor)
+
+		let st = box ForState[T]{ entries: List[^KeyedEntry[T]].New() }
+
+		reactivity.OnCleanup(() => {
+
+			for i in 0..st.entries.Len() {
+				if let .Some(entry) = st.entries.Get(i) {
+					entry.scope.Dispose()
+					for j in 0..entry.nodes.Len() {
+						if let .Some(n) = entry.nodes.Get(j) {
+							dom.RemoveNode(n)
+						}
+					}
+				}
+			}
+			st.entries.Clear()
+		})
+
+		_ = reactivity.Effect(() => {
+
+			let nextItems = items()
+			reactivity.Untrack(() => {
+				var oldMap = Map[String, ^KeyedEntry[T]].New()
+				for i in 0..st.entries.Len() {
+					if let .Some(old) = st.entries.Get(i) {
+						old.kept = false
+						old.oldIndex = i
+						old.isNew = false
+						oldMap.Set(old.key, old)
+					}
+				}
+
+				var newEntries = List[^KeyedEntry[T]].New()
+				var oldIndices = List[I64].New()
+
+				for i in 0..nextItems.Len() {
+					if let .Some(item) = nextItems.Get(i) {
+						let k = keyFn(item)
+						var reused = false
+						if let .Some(existing) = oldMap.Get(k) {
+							if !existing.kept {
+								existing.kept = true
+								newEntries.Push(existing)
+								oldIndices.Push(existing.oldIndex)
+								reused = true
+							}
+						}
+						if !reused {
+							let itemScope = reactivity.Scope.NewDetached()
+							let view = itemScope.RunValue[View](() => render(item))
+							let created = box KeyedEntry[T]{
+								key: k
+								scope: itemScope
+								nodes: List[dom.NodeId].New()
+								oldIndex: -1
+								isNew: true
+								kept: true
+								pendingView: .Some(view)
+							}
+							newEntries.Push(created)
+							oldIndices.Push(-1)
+						}
+					}
+				}
+
+				// 1. Dispose and remove all entries not present in the new list.
+				for i in 0..st.entries.Len() {
+					if let .Some(old) = st.entries.Get(i) {
+						if !old.kept {
+							old.scope.Dispose()
+							for j in 0..old.nodes.Len() {
+								if let .Some(n) = old.nodes.Get(j) {
+									dom.RemoveNode(n)
+								}
+							}
+							old.nodes.Clear()
+						}
+					}
+				}
+
+				// 2. Compute LIS of kept old indices to minimize DOM moves.
+				let lisMask = ComputeLisMask(oldIndices)
+
+				// 3. Backward pass: mount new entries and move only non-LIS entries.
+				var nextAnchor = endAnchor
+				var idx = newEntries.Len() - 1
+				for idx >= 0 {
+					if let .Some(entry) = newEntries.Get(idx) {
+						if entry.isNew {
+							if let .Some(view) = entry.pendingView {
+								let mounted = entry.scope.RunValue[List[dom.NodeId]](() => { view.MountInto(parent, nextAnchor) })
+								entry.nodes = mounted
+								entry.pendingView = .None
+							}
+							entry.isNew = false
+						} else {
+							var inLis = false
+							if let .Some(flag) = lisMask.Get(idx) {
+								inLis = flag
+							}
+							if !inLis && !IsAlreadyBefore(entry.nodes, nextAnchor) {
+								for j in 0..entry.nodes.Len() {
+									if let .Some(n) = entry.nodes.Get(j) {
+										dom.InsertBefore(parent, n, nextAnchor)
+									}
+								}
+							}
+						}
+						if entry.nodes.Len() > 0 {
+							if let .Some(firstNode) = entry.nodes.Get(0) {
+								nextAnchor = firstNode
+							}
+						}
+					}
+					idx -= 1
+				}
+
+				st.entries = newEntries
+			})
+		})
+
+		var out = List[dom.NodeId].New()
+		out.Push(endAnchor)
+		out
+	})
+}
+
+struct SignalMapState[T] {
+	entries: Map[String, reactivity.Signal[T]]
+}
+
+/// Keyed reactive list renderer where each item receives a reactive `Signal[T]`
+/// updated in-place when its key persists across list updates.
+pub fun ForReactive[T](items: () -> List[T], keyFn: (T) -> String, render: (reactivity.Signal[T]) -> View) -> View {
+	View.New((parent: dom.NodeId, anchor: dom.NodeId) => {
+		let signals = box SignalMapState[T]{ entries: Map[String, reactivity.Signal[T]].New() }
+		let inner = For[T](() => {
+			let list = items()
+			reactivity.Untrack(() => {
+				for i in 0..list.Len() {
+					if let .Some(item) = list.Get(i) {
+						let k = keyFn(item)
+						if let .Some(sig) = signals.entries.Get(k) {
+							sig.Set(item)
+						}
+					}
+				}
+			})
+			list
+		}, keyFn, (item: T) => {
+			let k = keyFn(item)
+			let sig = reactivity.CreateSignal(item)
+			signals.entries.Set(k, sig)
+			reactivity.OnCleanup(() => {
+				_ = signals.entries.Delete(k)
+			})
+			render(sig)
+		})
+		inner.MountInto(parent, anchor)
+	})
+}
