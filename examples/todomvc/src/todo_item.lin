@@ -24,17 +24,28 @@ pub fun TodoItemRow(app: TodoApp, itemSig: reactivity.Signal[TodoItem]) -> loom.
 	let onSave = () => { app.CommitEdit(itemId) }
 
 	let onCancel = () => { app.CancelEdit() }
-	loom.Li().DynAttrStr("id", () => "todo-${itemId}").Class("todo-item").DynAttrStr("data-id", () => "${itemId}").DynClass("completed", () => itemSig.Get().completed).DynClass("editing", () => app.editingId.Get() == itemId).ChildEl(loom.Div().Class("view").ChildEl(loom.Input().Type("checkbox").Class("toggle").Attr("data-action", "toggle").DynChecked(() => itemSig.Get().completed).OnChange(onToggle)).ChildEl(loom.Label().Class("todo-label").OnDblClick((ev: dom.Event) => {
+
+	let __input_0 = loom.Input().Type("checkbox").Class("toggle").Attr("data-action", "toggle").DynChecked(() => itemSig.Get().completed).OnChange(onToggle)
+	let __label_1 = loom.Label().Class("todo-label").OnDblClick((ev: dom.Event) => {
 		_ = ev
 		onStartEdit()
-	}).DynText(() => "${itemSig.Get().title}")).ChildEl(loom.Button().Type("button").Class("destroy").Attr("aria-label", "Delete").OnClick((ev: dom.Event) => {
+	}).DynText(() => "${itemSig.Get().title}")
+	let __button_2 = loom.Button().Type("button").Class("destroy").Attr("aria-label", "Delete").OnClick((ev: dom.Event) => {
 		_ = ev
 		onDelete()
-	}).Text("×"))).Child(loom.ShowWhen(() => app.editingId.Get() == itemId, () => loom.Div().Class("edit-row").ChildEl(loom.Input().Type("text").Class("edit-input").ModelValue(app.editDraft).OnKeyDown(onEditKey)).ChildEl(loom.Button().Type("button").Class("save-edit").OnClick((ev: dom.Event) => {
-		_ = ev
-		onSave()
-	}).Text("Save")).ChildEl(loom.Button().Type("button").Class("cancel-edit").OnClick((ev: dom.Event) => {
-		_ = ev
-		onCancel()
-	}).Text("Cancel")).Build())).Build()
+	}).Text("×")
+	let __div_3 = loom.Div().Class("view").ChildEl(__input_0).ChildEl(__label_1).ChildEl(__button_2)
+	let __show_7 = loom.ShowWhen(() => app.editingId.Get() == itemId, () => {
+		let __input_4 = loom.Input().Type("text").Class("edit-input").ModelValue(app.editDraft).OnKeyDown(onEditKey)
+		let __button_5 = loom.Button().Type("button").Class("save-edit").OnClick((ev: dom.Event) => {
+			_ = ev
+			onSave()
+		}).Text("Save")
+		let __button_6 = loom.Button().Type("button").Class("cancel-edit").OnClick((ev: dom.Event) => {
+			_ = ev
+			onCancel()
+		}).Text("Cancel")
+		loom.Div().Class("edit-row").ChildEl(__input_4).ChildEl(__button_5).ChildEl(__button_6).Build()
+	})
+	loom.Li().DynAttrStr("id", () => "todo-${itemId}").Class("todo-item").DynAttrStr("data-id", () => "${itemId}").DynClass("completed", () => itemSig.Get().completed).DynClass("editing", () => app.editingId.Get() == itemId).ChildEl(__div_3).Child(__show_7).Build()
 }

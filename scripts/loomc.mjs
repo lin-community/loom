@@ -579,14 +579,37 @@ function compileComponentCallExpr(node, allScriptCode, ctx) {
 	return `${node.rawTag}(${args.join(', ')})`;
 }
 
-function compileSingleNodeToViewExpr(node, allScriptCode, ctx) {
+function nextTempVar(ctx, prefix) {
+	const safe = String(prefix || 'el')
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, '_')
+		.replace(/^_+|_+$/g, '') || 'el';
+	const id = ctx.varCounter;
+	ctx.varCounter += 1;
+	return `__${safe}_${id}`;
+}
+
+function indentBlock(text, indent = '\t') {
+	return text
+		.split('\n')
+		.map((line) => (line.trim() === '' ? '' : `${indent}${line}`))
+		.join('\n');
+}
+
+function compileSingleNodeToViewExpr(node, allScriptCode, ctx, outerStmts = null) {
 	if (isSlotTag(node)) {
 		return compileSlotToViewExpr(node, allScriptCode, ctx);
 	}
 	if (isComponentTag(node)) {
 		return compileComponentCallExpr(node, allScriptCode, ctx);
 	}
-	return `${compileElementToElExpr(node, allScriptCode, ctx, true)}.Build()`;
+	const stmts = outerStmts || [];
+	const elExpr = compileElementToElExpr(node, allScriptCode, ctx, true, stmts);
+	if (outerStmts || stmts.length === 0) {
+		return `${elExpr}.Build()`;
+	}
+	const body = [...stmts, `${elExpr}.Build()`].map((s) => indentBlock(s, '\t')).join('\n');
+	return `{\n${body}\n}`;
 }
 
 function collectConditionalChain(nodes, startIdx) {
@@ -658,7 +681,7 @@ function compileVFor(node, forExpr, allScriptCode, ctx) {
 	return `loom.For(() => ${listExpr}, (${rawParam}) => "\${${keyExpr}}", (${rawParam}) => ${itemView})`;
 }
 
-function compileElementToElExpr(node, allScriptCode, ctx, skipDirectives = false) {
+function compileElementToElExpr(node, allScriptCode, ctx, skipDirectives = false, stmts = null) {
 	const base = TAG_HELPERS[node.tag] || `loom.Element("${escapeLinString(node.tag)}")`;
 	const chains = [];
 	const inputTypeAttr = node.attrs.find((a) => a.name === 'type');
@@ -784,33 +807,68 @@ function compileElementToElExpr(node, allScriptCode, ctx, skipDirectives = false
 		}
 		if (child.type === 'element') {
 			if (isSlotTag(child)) {
-				chains.push(`.Child(${compileSlotToViewExpr(child, allScriptCode, ctx)})`);
+				const slotExpr = compileSlotToViewExpr(child, allScriptCode, ctx);
+				if (stmts) {
+					const v = nextTempVar(ctx, 'slot');
+					stmts.push(`let ${v} = ${slotExpr}`);
+					chains.push(`.Child(${v})`);
+				} else {
+					chains.push(`.Child(${slotExpr})`);
+				}
 				continue;
 			}
 			const hasVFor = child.attrs.find((a) => a.name === 'v-for');
 			const hasVIf = child.attrs.find((a) => a.name === 'v-if');
 			if (hasVFor) {
-				chains.push(`.Child(${compileVFor(child, hasVFor.value, allScriptCode, ctx)})`);
+				const forExpr = compileVFor(child, hasVFor.value, allScriptCode, ctx);
+				if (stmts) {
+					const v = nextTempVar(ctx, 'for');
+					stmts.push(`let ${v} = ${forExpr}`);
+					chains.push(`.Child(${v})`);
+				} else {
+					chains.push(`.Child(${forExpr})`);
+				}
 				continue;
 			}
 			if (hasVIf) {
 				const chain = collectConditionalChain(kids, idx);
 				idx = chain.endIdx;
-				chains.push(`.Child(${compileConditionalChain(chain, allScriptCode, ctx)})`);
+				const condExpr = compileConditionalChain(chain, allScriptCode, ctx);
+				if (stmts) {
+					const v = nextTempVar(ctx, 'show');
+					stmts.push(`let ${v} = ${condExpr}`);
+					chains.push(`.Child(${v})`);
+				} else {
+					chains.push(`.Child(${condExpr})`);
+				}
 				continue;
 			}
 			if (isComponentTag(child)) {
-				chains.push(`.Child(${compileComponentCallExpr(child, allScriptCode, ctx)})`);
+				const compExpr = compileComponentCallExpr(child, allScriptCode, ctx);
+				if (stmts) {
+					const v = nextTempVar(ctx, child.rawTag);
+					stmts.push(`let ${v} = ${compExpr}`);
+					chains.push(`.Child(${v})`);
+				} else {
+					chains.push(`.Child(${compExpr})`);
+				}
 				continue;
 			}
-			chains.push(`.ChildEl(${compileElementToElExpr(child, allScriptCode, ctx)})`);
+			if (stmts) {
+				const childExpr = compileElementToElExpr(child, allScriptCode, ctx, false, stmts);
+				const v = nextTempVar(ctx, child.tag);
+				stmts.push(`let ${v} = ${childExpr}`);
+				chains.push(`.ChildEl(${v})`);
+			} else {
+				chains.push(`.ChildEl(${compileElementToElExpr(child, allScriptCode, ctx)})`);
+			}
 		}
 	}
 
 	return base + chains.join('');
 }
 
-function collectChildViewExprs(nodes, allScriptCode, ctx) {
+function collectChildViewExprs(nodes, allScriptCode, ctx, outerStmts = null) {
 	const viewExprs = [];
 	for (let idx = 0; idx < nodes.length; idx += 1) {
 		const node = nodes[idx];
@@ -841,15 +899,15 @@ function collectChildViewExprs(nodes, allScriptCode, ctx) {
 			} else if (isComponentTag(node)) {
 				viewExprs.push(compileComponentCallExpr(node, allScriptCode, ctx));
 			} else {
-				viewExprs.push(`${compileElementToElExpr(node, allScriptCode, ctx)}.Build()`);
+				viewExprs.push(compileSingleNodeToViewExpr(node, allScriptCode, ctx, outerStmts));
 			}
 		}
 	}
 	return viewExprs;
 }
 
-function compileNodesToViewExpr(nodes, allScriptCode, ctx) {
-	const viewExprs = collectChildViewExprs(nodes, allScriptCode, ctx);
+function compileNodesToViewExpr(nodes, allScriptCode, ctx, outerStmts = null) {
+	const viewExprs = collectChildViewExprs(nodes, allScriptCode, ctx, outerStmts);
 	if (viewExprs.length === 0) {
 		return 'loom.Empty()';
 	}
@@ -907,8 +965,9 @@ export function compileLoomSfc(source, options = {}) {
 			: 'children: List[loom.View]';
 	}
 
-	const ctx = { usesDom: false, scopeAttr };
-	const viewExpr = compileNodesToViewExpr(astNodes, allScriptCode, ctx);
+	const rootStmts = [];
+	const ctx = { usesDom: false, scopeAttr, varCounter: 0 };
+	const viewExpr = compileNodesToViewExpr(astNodes, allScriptCode, ctx, rootStmts);
 
 	const combinedModule = moduleBlocks.join('\n\n').trim();
 	const autoImports = [];
@@ -952,10 +1011,14 @@ export function compileLoomSfc(source, options = {}) {
 		}
 	}
 
-	const indentedView = viewExpr
-		.split('\n')
-		.map((l) => `\t${l}`)
-		.join('\n');
+	if (rootStmts.length > 0) {
+		outLines.push('');
+		for (const st of rootStmts) {
+			outLines.push(indentBlock(st, '\t'));
+		}
+	}
+
+	const indentedView = indentBlock(viewExpr, '\t');
 	outLines.push(indentedView);
 	outLines.push('}');
 	outLines.push('');

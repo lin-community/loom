@@ -45,11 +45,23 @@ pub fun App() -> loom.View {
 	}
 
 	let clearAll = () => { notes.Set(List[NoteItem].New()) }
-	loom.MainEl().Attr("data-v-e07ad310", "").Id("starter-app").Class("starter-shell").ChildEl(loom.Header().Attr("data-v-e07ad310", "").Class("starter-header").ChildEl(loom.H1().Attr("data-v-e07ad310", "").Text("Loom Starter")).ChildEl(loom.P().Attr("data-v-e07ad310", "").Id("note-count").DynClass("empty", () => notes.Get().Len() == 0).Text("Total notes: ").DynText(() => "${notes.Get().Len()}"))).ChildEl(loom.Form().Attr("data-v-e07ad310", "").Id("note-form").Class("starter-form").OnWithOptions("submit", true, false, (ev: dom.Event) => {
-		_ = ev
-		addNote()
-	}).ChildEl(loom.Input().Attr("data-v-e07ad310", "").Id("note-input").Type("text").Placeholder("Add a note...").ModelValue(draft)).ChildEl(loom.Button().Attr("data-v-e07ad310", "").Id("add-btn").Type("submit").Text("Add")).ChildEl(loom.Button().Attr("data-v-e07ad310", "").Id("clear-btn").Type("button").OnClick((ev: dom.Event) => {
+
+	let __h1_0 = loom.H1().Attr("data-v-e07ad310", "").Text("Loom Starter")
+	let __p_1 = loom.P().Attr("data-v-e07ad310", "").Id("note-count").DynClass("empty", () => notes.Get().Len() == 0).Text("Total notes: ").DynText(() => "${notes.Get().Len()}")
+	let __header_2 = loom.Header().Attr("data-v-e07ad310", "").Class("starter-header").ChildEl(__h1_0).ChildEl(__p_1)
+	let __input_3 = loom.Input().Attr("data-v-e07ad310", "").Id("note-input").Type("text").Placeholder("Add a note...").ModelValue(draft)
+	let __button_4 = loom.Button().Attr("data-v-e07ad310", "").Id("add-btn").Type("submit").Text("Add")
+	let __button_5 = loom.Button().Attr("data-v-e07ad310", "").Id("clear-btn").Type("button").OnClick((ev: dom.Event) => {
 		_ = ev
 		clearAll()
-	}).Text("Clear"))).Child(loom.Show(() => notes.Get().Len() == 0, () => loom.P().Attr("data-v-e07ad310", "").Id("empty-hint").Text("No notes yet. Add one above!").Build(), () => loom.Ul().Attr("data-v-e07ad310", "").Id("note-list").Child(loom.For(() => notes.Get(), (item: NoteItem) => "${item.id}", (item: NoteItem) => loom.Li().Attr("data-v-e07ad310", "").DynText(() => "${item.text}").Build())).Build())).Build()
+	}).Text("Clear")
+	let __form_6 = loom.Form().Attr("data-v-e07ad310", "").Id("note-form").Class("starter-form").OnWithOptions("submit", true, false, (ev: dom.Event) => {
+		_ = ev
+		addNote()
+	}).ChildEl(__input_3).ChildEl(__button_4).ChildEl(__button_5)
+	let __show_8 = loom.Show(() => notes.Get().Len() == 0, () => loom.P().Attr("data-v-e07ad310", "").Id("empty-hint").Text("No notes yet. Add one above!").Build(), () => {
+		let __for_7 = loom.For(() => notes.Get(), (item: NoteItem) => "${item.id}", (item: NoteItem) => loom.Li().Attr("data-v-e07ad310", "").DynText(() => "${item.text}").Build())
+		loom.Ul().Attr("data-v-e07ad310", "").Id("note-list").Child(__for_7).Build()
+	})
+	loom.MainEl().Attr("data-v-e07ad310", "").Id("starter-app").Class("starter-shell").ChildEl(__header_2).ChildEl(__form_6).Child(__show_8).Build()
 }
