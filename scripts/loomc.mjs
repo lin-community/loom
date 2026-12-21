@@ -12,6 +12,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const VOID_TAGS = new Set([
 	'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
@@ -554,6 +555,7 @@ function compileComponentCallExpr(node, allScriptCode, ctx) {
 			name === 'v-for' ||
 			name === ':key' ||
 			name === 'v-signal' ||
+			name === 'v-equal' ||
 			name === 'v-show'
 		) {
 			continue;
@@ -671,11 +673,18 @@ function compileVFor(node, forExpr, allScriptCode, ctx) {
 	const listExpr = m[3].trim();
 	const keyAttr = node.attrs.find((a) => a.name === ':key');
 	const sigAttr = node.attrs.find((a) => a.name === 'v-signal');
+	const equal = node.attrs.find((a) => a.name === 'v-equal');
+	if (equal && (!sigAttr?.value.trim() || !equal.value.trim())) {
+		throw new Error('v-equal requires v-signal and a comparison function');
+	}
 	const itemName = rawParam.split(':')[0].trim();
 	const keyExpr = keyAttr ? keyAttr.value.trim() : itemName;
 	const itemView = compileSingleNodeToViewExpr(node, allScriptCode, ctx);
 	if (sigAttr && sigAttr.value.trim()) {
 		const sigParam = sigAttr.value.trim();
+		if (equal) {
+			return `loom.ForReactiveBy(() => ${listExpr}, (${rawParam}) => "\${${keyExpr}}", ${equal.value.trim()}, (${sigParam}) => ${itemView})`;
+		}
 		return `loom.ForReactive(() => ${listExpr}, (${rawParam}) => "\${${keyExpr}}", (${sigParam}) => ${itemView})`;
 	}
 	return `loom.For(() => ${listExpr}, (${rawParam}) => "\${${keyExpr}}", (${rawParam}) => ${itemView})`;
@@ -699,7 +708,8 @@ function compileElementToElExpr(node, allScriptCode, ctx, skipDirectives = false
 			name === 'v-else' ||
 			name === 'v-for' ||
 			name === ':key' ||
-			name === 'v-signal'
+			name === 'v-signal' ||
+			name === 'v-equal'
 		) {
 			if (skipDirectives) continue;
 			continue;
@@ -1061,9 +1071,7 @@ export function compileDirectory(dir) {
 	return compiled;
 }
 
-const isDirectRun =
-	process.argv[1] &&
-	path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isDirectRun) {
 	const target = process.argv[2];

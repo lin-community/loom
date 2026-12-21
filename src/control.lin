@@ -36,7 +36,7 @@ fun DisposeShowBranch(st: ^ShowState) {
 	}
 	for i in 0..st.branchNodes.Len() {
 		if let .Some(n) = st.branchNodes.Get(i) {
-			dom.RemoveNode(n)
+			dom.DisposeTree(n)
 		}
 	}
 	st.branchNodes.Clear()
@@ -127,7 +127,7 @@ fun DisposeSwitchBranch(st: ^SwitchState) {
 	}
 	for i in 0..st.branchNodes.Len() {
 		if let .Some(n) = st.branchNodes.Get(i) {
-			dom.RemoveNode(n)
+			dom.DisposeTree(n)
 		}
 	}
 	st.branchNodes.Clear()
@@ -226,7 +226,7 @@ fun DisposeTransitionBranch(st: ^TransitionState) {
 	}
 	for i in 0..st.branchNodes.Len() {
 		if let .Some(n) = st.branchNodes.Get(i) {
-			dom.RemoveNode(n)
+			dom.DisposeTree(n)
 		}
 	}
 	st.branchNodes.Clear()
@@ -354,7 +354,7 @@ pub fun Portal(target: dom.NodeId, render: () -> View) -> View {
 			st.portalScope.Dispose()
 			for i in 0..st.nodes.Len() {
 				if let .Some(n) = st.nodes.Get(i) {
-					dom.RemoveNode(n)
+					dom.DisposeTree(n)
 				}
 			}
 			st.nodes.Clear()
@@ -384,7 +384,7 @@ fun DisposeResourceBranch(st: ^ResourceViewState) {
 	}
 	for i in 0..st.branchNodes.Len() {
 		if let .Some(n) = st.branchNodes.Get(i) {
-			dom.RemoveNode(n)
+			dom.DisposeTree(n)
 		}
 	}
 	st.branchNodes.Clear()
@@ -458,6 +458,38 @@ pub fun Suspense[T](resource: reactivity.Resource[T], fallback: () -> View, erro
 // ============================================================================
 // Keyed `For` List Reconciliation (with LIS minimal DOM moves)
 // ============================================================================
+
+/// Cumulative top-level DOM handles managed by keyed lists. A retained node
+/// counts as reused even if reordered. Moves count actual insertBefore calls.
+pub struct KeyedStats {
+	pub mounted: I64 = 0
+	pub reused: I64 = 0
+	pub removed: I64 = 0
+	pub moved: I64 = 0
+}
+
+unsafe var keyedStats: ?^KeyedStats = .None
+
+fun KeyedCounters() -> ^KeyedStats {
+	unsafe {
+		if let .Some(stats) = keyedStats {
+			return stats
+		}
+		let stats = box KeyedStats{}
+		keyedStats = .Some(stats)
+		stats
+	}
+}
+
+pub fun KeyedNodeStats() -> KeyedStats {
+	let k = KeyedCounters()
+	KeyedStats{
+		mounted: k.mounted
+		reused: k.reused
+		removed: k.removed
+		moved: k.moved
+	}
+}
 
 struct KeyedEntry[T] {
 	key: String
@@ -578,14 +610,16 @@ pub fun For[T](items: () -> List[T], keyFn: (T) -> String, render: (T) -> View) 
 		let endAnchor = ClaimOrCreateAnchor(parent, "for", anchor)
 
 		let st = box ForState[T]{ entries: List[^KeyedEntry[T]].New() }
+		let counters = KeyedCounters()
 
 		reactivity.OnCleanup(() => {
 			for i in 0..st.entries.Len() {
 				if let .Some(entry) = st.entries.Get(i) {
 					entry.scope.Dispose()
+					counters.removed += entry.nodes.Len()
 					for j in 0..entry.nodes.Len() {
 						if let .Some(n) = entry.nodes.Get(j) {
-							dom.RemoveNode(n)
+							dom.DisposeTree(n)
 						}
 					}
 				}
@@ -616,6 +650,7 @@ pub fun For[T](items: () -> List[T], keyFn: (T) -> String, render: (T) -> View) 
 						if let .Some(existing) = oldMap.Get(k) {
 							if !existing.kept {
 								existing.kept = true
+								counters.reused += existing.nodes.Len()
 								newEntries.Push(existing)
 								oldIndices.Push(existing.oldIndex)
 								reused = true
@@ -644,9 +679,10 @@ pub fun For[T](items: () -> List[T], keyFn: (T) -> String, render: (T) -> View) 
 					if let .Some(old) = st.entries.Get(i) {
 						if !old.kept {
 							old.scope.Dispose()
+							counters.removed += old.nodes.Len()
 							for j in 0..old.nodes.Len() {
 								if let .Some(n) = old.nodes.Get(j) {
-									dom.RemoveNode(n)
+									dom.DisposeTree(n)
 								}
 							}
 							old.nodes.Clear()
@@ -666,6 +702,7 @@ pub fun For[T](items: () -> List[T], keyFn: (T) -> String, render: (T) -> View) 
 							if let .Some(view) = entry.pendingView {
 								let mounted = entry.scope.Run(() => view.MountInto(parent, nextAnchor))
 								entry.nodes = mounted
+								counters.mounted += mounted.Len()
 								entry.pendingView = .None
 							}
 							entry.isNew = false
@@ -678,6 +715,7 @@ pub fun For[T](items: () -> List[T], keyFn: (T) -> String, render: (T) -> View) 
 								for j in 0..entry.nodes.Len() {
 									if let .Some(n) = entry.nodes.Get(j) {
 										dom.InsertBefore(parent, n, nextAnchor)
+										counters.moved += 1
 									}
 								}
 							}
@@ -710,6 +748,11 @@ struct SignalMapState[T] {
 /// Keyed reactive list renderer where each item receives a reactive `Signal[T]`
 /// updated in-place when its key persists across list updates.
 pub fun ForReactive[T](items: () -> List[T], keyFn: (T) -> String, render: (reactivity.Signal[T]) -> View) -> View {
+	ForReactiveBy(items, keyFn, (_prev: T, _next: T) => false, render)
+}
+
+/// Like ForReactive, but skip notifying a retained row when equal(old, new).
+pub fun ForReactiveBy[T](items: () -> List[T], keyFn: (T) -> String, equal: (T, T) -> Bool, render: (reactivity.Signal[T]) -> View) -> View {
 	View.New((parent: dom.NodeId, anchor: dom.NodeId) => {
 		let signals = box SignalMapState[T]{ entries: Map[String, reactivity.Signal[T]].New() }
 		let inner = For[T](() => {
@@ -719,7 +762,9 @@ pub fun ForReactive[T](items: () -> List[T], keyFn: (T) -> String, render: (reac
 					if let .Some(item) = list.Get(i) {
 						let k = keyFn(item)
 						if let .Some(sig) = signals.entries.Get(k) {
-							sig.Set(item)
+							if !equal(sig.Peek(), item) {
+								sig.Set(item)
+							}
 						}
 					}
 				}

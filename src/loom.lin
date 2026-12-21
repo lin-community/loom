@@ -33,7 +33,7 @@ def MountHandle {
 		self.inner.scope.Dispose()
 		for i in 0..self.inner.nodes.Len() {
 			if let .Some(n) = self.inner.nodes.Get(i) {
-				dom.RemoveNode(n)
+				dom.DisposeTree(n)
 			}
 		}
 		self.inner.nodes.Clear()
@@ -104,6 +104,6 @@ pub fun RenderToString(render: () -> View) -> String {
 	let handle = Mount(container, render)
 	let html = dom.InnerHtml(container)
 	handle.Unmount()
-	dom.ClearChildren(container)
+	dom.DisposeTree(container)
 	html
 }

@@ -30,7 +30,16 @@ Zero-VDOM fine-grained reactive web UI framework for [Lin](https://github.com/li
 
 ### Dependencies
 
-- [`lin-community/web`](https://github.com/lin-community/web) (`^0.1.0`) — Browser Web API bindings and native headless DOM/SSR runtime.
+- [`lin-community/web`](https://github.com/lin-community/web) (`^0.2.0`) — Browser Web API bindings, mount loader, and native headless DOM/SSR runtime. Tested with Lin `0.19.2`.
+
+### Interaction and diagnostics
+
+- `ListenScoped(node, event, handler)` ties listeners on arbitrary nodes to the current scope. `FocusOnMount(view, selector)` restores previous focus on disposal. `DialogFocus` also wraps Tab at both ends of a single-root dialog with standard controls in DOM order.
+- `AnimateLayout(root, selector, durationMs, change)` measures elements with stable ids before and after a synchronous change. It animates positional differences and honors reduced motion.
+- `ForReactiveBy(items, key, equal, render)` skips writes to a retained row if `equal(old, new)` returns true. In a component, add `v-equal="SameRow"` alongside `v-signal` on a keyed loop. The comparison must include every field relevant to the row.
+- `KeyedNodeStats()` snapshots cumulative mounted, reused, removed and moved root handles across keyed lists. Moves count actual `insertBefore` calls. `reactivity.SignalWriteCount()` and `EffectRunCount()` report cumulative writes and executions. `reactivity.OnAfterFlush(callback)` observes completed outer flushes without tracking dependencies and unsubscribes on scope disposal.
+- Loom disposes owned DOM trees when their views end. A `RawNode` stays externally owned. To dispose it permanently, clear `dom.PreserveTree(node, false)` and call `dom.DisposeTree(node)`.
+- `node scripts/dev-server.mjs --root path/to/dist --static` serves a prebuilt directory without generating source files, injecting scripts or watching for changes. For development, the server checks the local Web path dependency before the registry cache.
 
 ### Quick Start: Scaffold a New `.loom` SFC App
 
@@ -113,7 +122,15 @@ node ../scripts/dev-server.mjs --root . --entry . --out dist/my_app.mjs --port 5
 
 ### 依赖说明
 
-- [`lin-community/web`](https://github.com/lin-community/web)（`^0.1.0`）— 浏览器 Web API 绑定与原生无头 DOM/SSR 运行时。
+- [`lin-community/web`](https://github.com/lin-community/web)（`^0.2.0`）— 浏览器 Web API 绑定、通用挂载加载器与原生无头 DOM/SSR 运行时，使用 Lin `0.19.2` 验证。
+
+### 交互与调试
+
+- `ListenScoped` 随作用域清理监听器。`FocusOnMount` 负责挂载聚焦和销毁时恢复焦点，`DialogFocus` 还会在单根弹窗的首尾控件间循环 Tab。
+- `AnimateLayout` 在同步更新前后测量具备稳定 id 的元素，用位移差实现移动动画。
+- 带 key 的列表可以在 `v-signal` 旁声明 `v-equal="SameRow"`，生成 `ForReactiveBy`。比较函数返回 true 时跳过该条目的 Signal 写入。
+- `KeyedNodeStats()` 返回各个带 key 列表累计挂载、复用、移除和移动的根节点数量。`reactivity.OnAfterFlush` 可在一轮更新完成后读取 `SignalWriteCount()`、`EffectRunCount()` 和活动资源数量。
+- `--static` 仅提供已有静态文件，适合验证最终构建产物。
 
 ### 本地检查与构建
 

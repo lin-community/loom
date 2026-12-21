@@ -6,6 +6,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { compileDirectory } from './loomc.mjs';
 
@@ -23,6 +24,7 @@ const MIME_TYPES = {
 	'.jpeg': 'image/jpeg',
 	'.gif': 'image/gif',
 	'.ico': 'image/x-icon',
+	'.woff2': 'font/woff2',
 	'.wasm': 'application/wasm',
 	'.txt': 'text/plain; charset=utf-8',
 };
@@ -70,6 +72,8 @@ export function parseArgs(argv) {
 			opts.webBridge = path.resolve(argv[++i]);
 		} else if (arg === '--no-watch') {
 			opts.watch = false;
+		} else if (arg === '--static') {
+			opts.static = true;
 		} else if (arg === '--no-sourcemap') {
 			opts.sourcemap = false;
 		} else if (arg === '--build') {
@@ -91,7 +95,8 @@ export function startDevServer(options = {}) {
 	const out = options.out || '';
 	const linBin = options.lin || process.env.LIN_BIN || 'lin';
 	const explicitWebBridge = options.webBridge ? path.resolve(options.webBridge) : '';
-	const enableWatch = options.watch !== false;
+	const staticOnly = options.static === true;
+	const enableWatch = !staticOnly && options.watch !== false;
 	const enableSourcemap = options.sourcemap !== false;
 
 	function resolveWebBridgePath() {
@@ -102,6 +107,16 @@ export function startDevServer(options = {}) {
 		for (const base of bases) {
 			let cur = base;
 			for (let depth = 0; depth < 5; depth += 1) {
+				// The local path dependency must win over a stale registry checkout.
+				const manifest = path.join(cur, 'lin.toml');
+				if (fs.existsSync(manifest)) {
+					const source = fs.readFileSync(manifest, 'utf8');
+					const localWeb = /^\s*web\s*=\s*\{\s*path\s*=\s*["']([^"']+)["']/m.exec(source);
+					if (localWeb) {
+						const bridge = path.resolve(cur, localWeb[1], 'bridge/lin-web.mjs');
+						return fs.existsSync(bridge) ? bridge : '';
+					}
+				}
 				const candidate = path.join(cur, '.lin', 'deps', 'web', 'bridge', 'lin-web.mjs');
 				if (fs.existsSync(candidate)) {
 					return candidate;
@@ -260,7 +275,7 @@ export function startDevServer(options = {}) {
 		const url = new URL(req.url || '/', `http://${host}`);
 		const pathname = decodeURIComponent(url.pathname);
 
-		if (pathname === '/__loom/lin-web.mjs') {
+		if (!staticOnly && pathname === '/__loom/lin-web.mjs') {
 			const bridgePath = resolveWebBridgePath();
 			if (!bridgePath) {
 				res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -275,7 +290,7 @@ export function startDevServer(options = {}) {
 			return;
 		}
 
-		if (pathname === '/__loom_reload') {
+		if (!staticOnly && pathname === '/__loom_reload') {
 			res.writeHead(200, {
 				'Content-Type': 'text/event-stream; charset=utf-8',
 				'Cache-Control': 'no-cache',
@@ -318,9 +333,9 @@ export function startDevServer(options = {}) {
 		try {
 			if (ext === '.html' || ext === '.htm') {
 				let html = fs.readFileSync(filePath, 'utf8');
-				if (html.includes('</body>')) {
+				if (!staticOnly && html.includes('</body>')) {
 					html = html.replace('</body>', `${LIVE_RELOAD_SNIPPET}</body>`);
-				} else {
+				} else if (!staticOnly) {
 					html += LIVE_RELOAD_SNIPPET;
 				}
 				res.writeHead(200, {
@@ -349,11 +364,11 @@ export function startDevServer(options = {}) {
 		}
 	}
 
-	if (options.buildOnStart) {
+	if (!staticOnly && options.buildOnStart) {
 		if (compileSfcFiles('startup') && out) {
 			triggerBuild('startup');
 		}
-	} else {
+	} else if (!staticOnly) {
 		compileSfcFiles('startup');
 	}
 
@@ -389,16 +404,14 @@ export function startDevServer(options = {}) {
 }
 
 // Run as CLI when invoked directly.
-const isDirectRun =
-	process.argv[1] &&
-	path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isDirectRun) {
 	const opts = parseArgs(process.argv.slice(2));
 	startDevServer(opts)
 		.then((handle) => {
 			console.log(`[loom-dev] serving ${opts.root} at ${handle.url}`);
-			console.log(`[loom-dev] live reload SSE endpoint: ${handle.url}/__loom_reload`);
+			if (!opts.static) console.log(`[loom-dev] live reload SSE endpoint: ${handle.url}/__loom_reload`);
 		})
 		.catch((err) => {
 			console.error(`[loom-dev] failed to start: ${err.message}`);

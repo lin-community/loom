@@ -23,13 +23,13 @@ def[T] Field[T] {
 		let errorComp = Computed.New(() => validator(valueSig.Get()))
 		Field{
 			inner: box FieldData[T]{
-			initial: initial
-			valueSig: valueSig
-			touchedSig: Signal.New(false)
-			dirtySig: Signal.New(false)
-			resetVersion: resetVer
-			errorComp: errorComp
-		}
+				initial: initial
+				valueSig: valueSig
+				touchedSig: Signal.New(false)
+				dirtySig: Signal.New(false)
+				resetVersion: resetVer
+				errorComp: errorComp
+			}
 		}
 	}
 

@@ -86,9 +86,11 @@ pub fun DynText(fn: () -> String) -> View {
 	})
 }
 
-/// Wraps an already-created DOM `NodeId` as a `View`.
+/// Wrap an externally owned node. Unmount detaches it without invalidating its
+/// subtree. The owner can clear PreserveTree before final disposal.
 pub fun RawNode(node: dom.NodeId) -> View {
 	View.New((parent: dom.NodeId, anchor: dom.NodeId) => {
+		dom.PreserveTree(node, true)
 		InsertNode(parent, node, anchor)
 		var out = List[dom.NodeId].New()
 		out.Push(node)

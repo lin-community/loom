@@ -62,7 +62,7 @@ pub fun ReleaseStyle(id: String) {
 	if let .Some(entry) = reg.entries.Get(id) {
 		entry.refCount -= 1
 		if entry.refCount <= 0 {
-			dom.RemoveNode(entry.node)
+			dom.DisposeTree(entry.node)
 			_ = reg.entries.Delete(id)
 		}
 	}
@@ -79,7 +79,7 @@ pub fun InjectScopedStyle(id: String, css: String) {
 pub fun RemoveStyle(id: String) {
 	let reg = EnsureStyleRegistry()
 	if let .Some(entry) = reg.entries.Get(id) {
-		dom.RemoveNode(entry.node)
+		dom.DisposeTree(entry.node)
 		_ = reg.entries.Delete(id)
 	}
 }
@@ -108,7 +108,7 @@ pub fun ResetStyles() {
 	for i in 0..keys.Len() {
 		if let .Some(k) = keys.Get(i) {
 			if let .Some(entry) = reg.entries.Get(k) {
-				dom.RemoveNode(entry.node)
+				dom.DisposeTree(entry.node)
 			}
 		}
 	}

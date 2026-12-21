@@ -87,6 +87,7 @@ pub fun Effect(fn: () -> Unit) -> EffectHandle {
 		ClearDeps(node)
 
 		let curRt = GetRuntime()
+		curRt.runs += 1
 		let prevSub = curRt.activeSub
 		let prevScope = curRt.activeScope
 		node.computing = true

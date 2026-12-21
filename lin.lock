@@ -4,8 +4,8 @@ version = 1
 [[package]]
 name = "web"
 git = "https://github.com/lin-community/web.git"
-requested = "version:^0.1.0"
-rev = "656fb6e30e63e58a0e7d3027209863a988a8a165"
+requested = "version:^0.2.0"
+rev = "cf73f55696595b4ba3ab7065e4be597b22c33eb8"
 pkg = "lin-community/web"
-version = "0.1.0"
+version = "0.2.0"
 registry = "https://linlang-dev.github.io/packages"

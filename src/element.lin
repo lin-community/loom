@@ -19,10 +19,18 @@ pub struct El {
 pub fun Element(tag: String) -> El {
 	El{
 		inner: box ElData{
-		tag: tag
-		ops: List[(dom.NodeId) -> Unit].New()
-		children: List[View].New()
+			tag: tag
+			ops: List[(dom.NodeId) -> Unit].New()
+			children: List[View].New()
+		}
 	}
+}
+
+fun ApplyElementOps(data: ^ElData, node: dom.NodeId) {
+	for i in 0..data.ops.Len() {
+		if let .Some(op) = data.ops.Get(i) {
+			op(node)
+		}
 	}
 }
 
@@ -39,10 +47,9 @@ def El {
 			} else {
 				node = dom.CreateElement(data.tag)
 			}
-			for i in 0..data.ops.Len() {
-				if let .Some(op) = data.ops.Get(i) {
-					op(node)
-				}
+			// A select cannot retain its initial value until its options exist.
+			if data.tag != "select" {
+				ApplyElementOps(data, node)
 			}
 			if hydrated {
 				PushHydrateFrame(node)
@@ -52,6 +59,9 @@ def El {
 				if let .Some(child) = data.children.Get(j) {
 					_ = child.MountInto(node, noAnchor)
 				}
+			}
+			if data.tag == "select" {
+				ApplyElementOps(data, node)
 			}
 			if hydrated {
 				PopHydrateFrame()

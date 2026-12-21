@@ -24,6 +24,83 @@ struct TodoRow {
 	title: String
 }
 
+@Test
+fun TestKeyedDiagnosticsAndEqualRows(t: ^testing.Test) {
+	ResetEnv()
+	let base = KeyedNodeStats()
+	var rows = List[TodoRow].New()
+	rows.Push(TodoRow{ id: "a"; title: "A" })
+	rows.Push(TodoRow{ id: "b"; title: "B" })
+	let items = reactivity.Signal.New(rows)
+	let calls = box IntBox{ val: 0 }
+	let handle = Mount(dom.DocumentBody(), () => {
+		reactivity.OnAfterFlush(() => {
+			calls.val += 1
+		})
+		ForReactiveBy(() => items.Get(), (r: TodoRow) => r.id, (a: TodoRow, b: TodoRow) => a.title == b.title, (s: reactivity.Signal[TodoRow]) => Li().DynText(() => s.Get().title).Build())
+	})
+	let first = KeyedNodeStats()
+	t.Equal(first.mounted - base.mounted, 2)
+	let writes = reactivity.SignalWriteCount()
+	let runs = reactivity.EffectRunCount()
+	var next = List[TodoRow].New()
+	next.Push(TodoRow{ id: "b"; title: "B" })
+	next.Push(TodoRow{ id: "a"; title: "A" })
+	items.Set(next)
+	let reordered = KeyedNodeStats()
+	t.Equal(reordered.reused - first.reused, 2)
+	t.Equal(reordered.moved - first.moved, 1)
+	t.Equal(reactivity.SignalWriteCount() - writes, 1)
+	t.Equal(reactivity.EffectRunCount() - runs, 1)
+	t.Equal(calls.val, 1)
+	next.Set(1, TodoRow{ id: "a"; title: "changed" })
+	items.Set(next)
+	t.Assert(dom.GetText(dom.DocumentBody()).Contains("changed"))
+	handle.Unmount()
+	t.Equal(KeyedNodeStats().removed - base.removed, 2)
+	let before = calls.val
+	items.Set(rows)
+	t.Equal(calls.val, before)
+}
+
+@Test
+fun TestScopedListenerAndFocus(t: ^testing.Test) {
+	ResetEnv()
+	let body = dom.DocumentBody()
+	let prev = dom.CreateElement("button")
+	dom.AppendChild(body, prev)
+	dom.Focus(prev)
+	let handle = Mount(body, () => {
+		ListenScoped(body, "keydown", (_ev: dom.Event) => dom.PreventDefault())
+		FocusOnMount(Input().Id("target").Build(), "#target")
+	})
+	t.Assert(dom.ActiveElement() == dom.QuerySelector("#target") ?? body)
+	t.Equal(dom.ActiveListenerCount(), 1)
+	handle.Unmount()
+	t.Assert(dom.ActiveElement() == prev)
+	t.Equal(dom.ActiveListenerCount(), 0)
+}
+
+@Test
+fun TestRawNodeSurvivesViewTeardown(t: ^testing.Test) {
+	ResetEnv()
+	let body = dom.DocumentBody()
+	let base = dom.ActiveNodeCount()
+	let external = dom.CreateElement("span")
+	dom.SetText(external, "external")
+	let borrowed = dom.ActiveNodeCount()
+	for _ in 0..3 {
+		let root = Mount(body, () => Div().Child(RawNode(external)).Build())
+		t.Equal(dom.GetText(body), "external")
+		root.Unmount()
+		t.Equal(dom.ActiveNodeCount(), borrowed)
+		t.Assert(dom.ParentNode(external) == .None)
+	}
+	dom.PreserveTree(external, false)
+	dom.DisposeTree(external)
+	t.Equal(dom.ActiveNodeCount(), base)
+}
+
 fun ResetEnv() {
 	web.Reset()
 }

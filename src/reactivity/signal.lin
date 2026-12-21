@@ -34,6 +34,8 @@ def[T] Signal[T] {
 	/// Updates the signal's value and notifies downstream dependents.
 
 	pub fun Set(self, val: T) {
+		let rt = GetRuntime()
+		rt.writes += 1
 		self.inner.value = val
 		self.inner.node.version += 1
 		PropagateDirty(self.inner.node)

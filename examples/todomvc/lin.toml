@@ -8,4 +8,4 @@ license = "Apache-2.0"
 
 [dependencies]
 loom = { path = "../.." }
-"lin-community/web" = "^0.1.0"
+"lin-community/web" = "^0.2.0"

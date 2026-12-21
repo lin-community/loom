@@ -1,0 +1,102 @@
+//! Scoped listeners, focus restoration and layout transitions.
+
+import loom.reactivity
+import web.dom
+
+/// Bind an event outside an element builder, e.g. to the document body.
+/// The listener lives for the enclosing scope (or current effect execution).
+pub fun ListenScoped(node: dom.NodeId, eventType: String, cb: (dom.Event) -> Unit) {
+	if reactivity.CurrentScope() == .None {
+		panic "loom: ListenScoped needs an active scope"
+	}
+	let id = dom.Listen(node, eventType, cb)
+	reactivity.OnCleanup(() => dom.Unlisten(id))
+}
+
+/// Focus the selected element after a view mounts and restore the previous
+/// focus when its scope is disposed. Useful inside a conditional or portal.
+pub fun FocusOnMount(view: View, selector: String) -> View {
+	View.New((parent: dom.NodeId, anchor: dom.NodeId) => {
+		let previous = dom.ActiveElement()
+		let nodes = view.MountInto(parent, anchor)
+		if let .Some(target) = dom.QuerySelector(selector) {
+			dom.Focus(target)
+			reactivity.OnCleanup(() => dom.Focus(previous))
+		}
+		nodes
+	})
+}
+
+fun IsTabStop(node: dom.NodeId) -> Bool {
+	if dom.GetDisabled(node) || dom.HasAttr(node, "hidden") || dom.HasAttr(node, "inert") {
+		return false
+	}
+	let index = dom.GetAttr(node, "tabindex") ?? ""
+	if index == "-1" { return false }
+	let tag = dom.TagName(node)
+	if tag == "input" { return dom.GetAttr(node, "type") != .Some("hidden") }
+	if tag == "a" { return dom.HasAttr(node, "href") }
+	index != "" || tag == "button" || tag == "select" || tag == "textarea"
+}
+
+/// Focus a single-root dialog, wrapping Tab and Shift+Tab at its boundaries.
+/// Uses natural DOM order and rechecks controls when dynamic content changes.
+pub fun DialogFocus(view: View, selector: String) -> View {
+	View.New((parent: dom.NodeId, anchor: dom.NodeId) => {
+		let nodes = FocusOnMount(view, selector).MountInto(parent, anchor)
+		if let .Some(root) = nodes.Get(0) {
+			ListenScoped(root, "keydown", (ev: dom.Event) => {
+				if ev.key != "Tab" || dom.DefaultPrevented() { return }
+				let elements = dom.QuerySelectorAll(root, "*")
+				var first = dom.NodeId.Invalid()
+				var last = dom.NodeId.Invalid()
+				for i in 0..elements.Len() {
+					if let .Some(node) = elements.Get(i) {
+						if !IsTabStop(node) { continue }
+						if !first.IsValid() {
+							first = node
+						}
+						last = node
+					}
+				}
+				if ev.shiftKey && ev.target == first || !ev.shiftKey && ev.target == last {
+					dom.PreventDefault()
+					dom.Focus(if ev.shiftKey { last } else { first })
+				}
+			})
+		}
+		nodes
+	})
+}
+
+struct LayoutItem {
+	id: String
+	rect: dom.Rect
+}
+
+/// Capture elements with stable DOM ids around a synchronous layout change.
+/// Also handles a keyed item moving between two independently mounted lists.
+pub fun AnimateLayout(root: dom.NodeId, selector: String, durationMs: I32, change: () -> Unit) {
+	let nodes = dom.QuerySelectorAll(root, selector)
+	var before = List[LayoutItem].New()
+	for i in 0..nodes.Len() {
+		if let .Some(n) = nodes.Get(i) {
+			if let .Some(id) = dom.GetAttr(n, "id") {
+				before.Push(LayoutItem{ id: id; rect: dom.GetBoundingRect(n) })
+			}
+		}
+	}
+	change()
+	for i in 0..before.Len() {
+		if let .Some(item) = before.Get(i) {
+			if let .Some(n) = dom.GetElementById(item.id) {
+				let rect = dom.GetBoundingRect(n)
+				let dx = item.rect.x - rect.x
+				let dy = item.rect.y - rect.y
+				if dx != 0.0 || dy != 0.0 {
+					dom.AnimateOffset(n, dx, dy, durationMs)
+				}
+			}
+		}
+	}
+}

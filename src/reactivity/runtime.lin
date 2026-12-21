@@ -56,6 +56,10 @@ struct Runtime {
 	activeEffects: I64
 	activeScopes: I64
 	cycleGuardHits: I64
+	writes: I64 = 0
+	runs: I64 = 0
+	notifying: Bool = false
+	afterFlush: Map[I64, ^CleanupEntry]
 }
 
 unsafe var globalRuntime: ?^Runtime = .None
@@ -75,6 +79,7 @@ fun GetRuntime() -> ^Runtime {
 					activeEffects: 0
 					activeScopes: 0
 					cycleGuardHits: 0
+					afterFlush: Map[I64, ^CleanupEntry].New()
 				}
 				globalRuntime = .Some(rt)
 				rt
@@ -306,6 +311,16 @@ fun FlushEffects() {
 	rt.flushing = true
 	defer {
 		rt.flushing = false
+		if !rt.notifying && rt.afterFlush.Len() > 0 {
+			rt.notifying = true
+			let ids = rt.afterFlush.Keys()
+			for i in 0..ids.Len() {
+				if let .Some(entry) = rt.afterFlush.Get(ids.Get(i) ?? 0) {
+					Untrack(entry.cb)
+				}
+			}
+			rt.notifying = false
+		}
 	}
 	var iterations: I64 = 0
 	for rt.pendingEffects.Len() > 0 {
@@ -367,6 +382,31 @@ pub fun Untrack[T](fn: () -> T) -> T {
 /// Returns the number of currently active (non-disposed) effects.
 pub fun ActiveEffectCount() -> I64 {
 	GetRuntime().activeEffects
+}
+
+/// Cumulative Signal.Set calls, including repeated writes and Update.
+pub fun SignalWriteCount() -> I64 {
+	GetRuntime().writes
+}
+
+/// Cumulative Effect and Watch executions, including initial runs.
+pub fun EffectRunCount() -> I64 {
+	GetRuntime().runs
+}
+
+/// Observe completed outer flushes without subscribing to signals read by the
+/// callback. Intended for diagnostics. Nested notifications are suppressed.
+/// Must be registered inside a scope and is removed when the scope disposes.
+pub fun OnAfterFlush(cb: () -> Unit) {
+	if CurrentScope() == .None {
+		panic "loom.reactivity: OnAfterFlush needs an active scope"
+	}
+	let rt = GetRuntime()
+	let id = NextId()
+	rt.afterFlush.Set(id, box CleanupEntry{ cb: cb })
+	OnCleanup(() => {
+		_ = rt.afterFlush.Delete(id)
+	})
 }
 
 /// Returns the number of currently active (non-disposed) user scopes.
