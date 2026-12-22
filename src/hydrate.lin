@@ -59,7 +59,7 @@ fun CurrentHydrateFrame(parent: dom.NodeId) -> ?^HydrateFrame {
 /// Attempts to claim the next pre-rendered element matching `tag` under `parent`.
 fun TryClaimHydrateElement(parent: dom.NodeId, tag: String) -> ?dom.NodeId {
 	if let .Some(frame) = CurrentHydrateFrame(parent) {
-		let lowerTag = tag.ToLower()
+		let lowerTag = tag.ToAsciiLower()
 		if frame.index < frame.children.Len() {
 			if let .Some(cand) = frame.children.Get(frame.index) {
 				if dom.NodeKind(cand) == "element" && dom.TagName(cand) == lowerTag {

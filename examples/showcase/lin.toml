@@ -1,6 +1,7 @@
 [package]
 name = "showcase"
 version = "0.1.0"
+lin = ">=0.20.0"
 entry = "src"
 description = "Phase 2 feature showcase for Loom and Web."
 description_zh = "Loom 与 Web Phase 2 特性综合示例。"
@@ -8,4 +9,4 @@ license = "Apache-2.0"
 
 [dependencies]
 loom = { path = "../.." }
-"lin-community/web" = "^0.2.0"
+"lin-community/web" = "^0.2.1"
