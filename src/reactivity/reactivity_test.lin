@@ -207,11 +207,11 @@ fun TestNestedEffectAndOnCleanup(t: ^testing.Test) {
 	let outer = Effect(() => {
 		outerRuns.n += 1
 		let ov = outerSig.Get()
-		OnCleanup(() => { log.items.Push("outer-clean-${I64ToString(ov)}") })
+		OnCleanup(() => { log.items.Push("outer-clean-${ov.ToString()}") })
 		_ = Effect(() => {
 			innerRuns.n += 1
 			let iv = innerSig.Get()
-			OnCleanup(() => { log.items.Push("inner-clean-${I64ToString(ov)}-${I64ToString(iv)}") })
+			OnCleanup(() => { log.items.Push("inner-clean-${ov.ToString()}-${iv.ToString()}") })
 		})
 	})
 
@@ -373,15 +373,15 @@ fun TestWatchAndWatchImmediate(t: ^testing.Test) {
 	let w1 = Watch(() => s.Get(), (next, prev) => {
 		// Reading `other` inside callback must be untracked.
 		let o = other.Get()
-		log.items.Push("w1:${I64ToString(prev)}->${I64ToString(next)}:${I64ToString(o)}")
+		log.items.Push("w1:${prev.ToString()}->${next.ToString()}:${o.ToString()}")
 	})
 
 	let w2 = WatchImmediate(() => s.Get(), (next, prevOpt) => {
 		let prevStr = match prevOpt {
-			.Some(p) => I64ToString(p)
+			.Some(p) => p.ToString()
 			.None => "none"
 		}
-		log.items.Push("w2:${prevStr}->${I64ToString(next)}")
+		log.items.Push("w2:${prevStr}->${next.ToString()}")
 	})
 
 	// WatchImmediate fired once, Watch did not.
@@ -611,7 +611,7 @@ fun TestContextNestedOverrideFallbackAndDisposal(t: ^testing.Test) {
 				t.Equal(UseContext(themeCtx), "neon")
 				t.Equal(UseContext(levelCtx), 2)
 				// Effect inside grandchild inherits context through Effect's innerScope.
-				_ = Effect(() => { log.items.Push("${UseContext(themeCtx)}-${I64ToString(UseContext(levelCtx))}") })
+				_ = Effect(() => { log.items.Push("${UseContext(themeCtx)}-${UseContext(levelCtx).ToString()}") })
 			})
 		})
 
