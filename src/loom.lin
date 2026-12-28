@@ -28,7 +28,9 @@ def MountHandle {
 	/// child `Scope`s, and DOM event listeners) and removes all mounted root nodes.
 	/// Idempotent.
 	pub fun Unmount(self) {
-		if self.inner.unmounted { return }
+		if self.inner.unmounted {
+			return
+		}
 		self.inner.unmounted = true
 		self.inner.scope.Dispose()
 		for i in 0..self.inner.nodes.Len() {
@@ -62,13 +64,13 @@ def MountHandle {
 pub fun Mount(container: dom.NodeId, render: () -> View) -> MountHandle {
 	let scope = reactivity.Scope.NewDetached()
 	let view = scope.Run(render)
-	let nodes = scope.Run(() => view.MountInto(container, dom.NodeId.Invalid()))
+	let nodes = scope.Run(=> view.MountInto(container, dom.NodeId.Invalid()))
 	MountHandle{ inner: box MountData{ scope: scope; nodes: nodes; unmounted: false } }
 }
 
 /// Convenience helper to mount an already-constructed `View` into `container`.
 pub fun MountView(container: dom.NodeId, view: View) -> MountHandle {
-	Mount(container, () => view)
+	Mount(container, => view)
 }
 
 /// Hydrates pre-rendered DOM nodes already inside `container` by claiming matching
@@ -79,7 +81,7 @@ pub fun Hydrate(container: dom.NodeId, render: () -> View) -> MountHandle {
 	let scope = reactivity.Scope.NewDetached()
 	PushHydrateFrame(container)
 	let view = scope.Run(render)
-	let nodes = scope.Run(() => view.MountInto(container, dom.NodeId.Invalid()))
+	let nodes = scope.Run(=> view.MountInto(container, dom.NodeId.Invalid()))
 	PopHydrateFrame()
 	MountHandle{ inner: box MountData{ scope: scope; nodes: nodes; unmounted: false } }
 }
@@ -91,7 +93,7 @@ pub fun Hydrate(container: dom.NodeId, render: () -> View) -> MountHandle {
 pub fun RenderStatic(container: dom.NodeId, render: () -> View) -> String {
 	let scope = reactivity.Scope.NewDetached()
 	let view = scope.Run(render)
-	_ = scope.Run(() => view.MountInto(container, dom.NodeId.Invalid()))
+	_ = scope.Run(=> view.MountInto(container, dom.NodeId.Invalid()))
 	let html = dom.InnerHtml(container)
 	scope.Dispose()
 	html

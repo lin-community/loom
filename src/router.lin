@@ -36,7 +36,9 @@ pub fun NormalizeRoutePath(raw: String) -> String {
 	}
 	let parts = url.SplitPathAndQuery(s)
 	var p = parts.path.Trim()
-	if p == "" || p == "/" { return "/" }
+	if p == "" || p == "/" {
+		return "/"
+	}
 	if p.Slice(0, 1) != "/" {
 		p = "/" + p
 	}
@@ -55,14 +57,18 @@ pub fun NormalizeFullPath(raw: String) -> String {
 	}
 	let parts = url.SplitPathAndQuery(s)
 	let normPath = NormalizeRoutePath(parts.path)
-	if parts.query != "" { return "${normPath}?${parts.query}" }
+	if parts.query != "" {
+		return "${normPath}?${parts.query}"
+	}
 	normPath
 }
 
 fun SplitRouteSegments(path: String) -> List[String] {
 	let norm = NormalizeRoutePath(path)
-	var segs = List[String].New()
-	if norm == "/" { return segs }
+	let segs = List[String].New()
+	if norm == "/" {
+		return segs
+	}
 	let body = norm.Slice(1, norm.Len())
 	let parts = body.Split("/")
 	for i in 0..parts.Len() {
@@ -78,7 +84,7 @@ fun SplitRouteSegments(path: String) -> List[String] {
 /// Matches `pattern` (e.g. `"/active"`, `"/users/:id"`, `"*"`) against `path` (ignoring `?query`).
 pub fun MatchRoute(pattern: String, path: String) -> RouteMatch {
 	let normPath = NormalizeRoutePath(path)
-	var params = Map[String, String].New()
+	let params = Map[String, String].New()
 
 	let trimmedPat = pattern.Trim()
 	if trimmedPat == "*" || trimmedPat == "/*" {
@@ -101,7 +107,9 @@ pub fun MatchRoute(pattern: String, path: String) -> RouteMatch {
 		if let .Some(b) = pathSegs.Get(i) {
 			vSeg = b
 		}
-		if pSeg == "*" { continue }
+		if pSeg == "*" {
+			continue
+		}
 		if pSeg.Len() > 0 && pSeg.Slice(0, 1) == ":" {
 			let paramName = pSeg.Slice(1, pSeg.Len())
 			params.Set(paramName, vSeg)
@@ -136,12 +144,16 @@ fun ResolveGuards(data: ^RouterData, targetRaw: String, fromFullPath: String) ->
 		var redirected = false
 		for i in 0..data.guards.Len() {
 			if let .Some(entry) = data.guards.Get(i) {
-				if !entry.active { continue }
+				if !entry.active {
+					continue
+				}
 				let guardFn = entry.guard
 				match guardFn(currentTarget, fromFullPath) {
 					.None => {}
 					.Some(res) => {
-						if res == "" { return .None }
+						if res == "" {
+							return .None
+						}
 						let nextTarget = NormalizeFullPath(res)
 						if nextTarget != currentTarget {
 							currentTarget = nextTarget
@@ -152,7 +164,9 @@ fun ResolveGuards(data: ^RouterData, targetRaw: String, fromFullPath: String) ->
 				}
 			}
 		}
-		if !redirected { return .Some(currentTarget) }
+		if !redirected {
+			return .Some(currentTarget)
+		}
 		redirects += 1
 	}
 	.Some(currentTarget)
@@ -197,7 +211,9 @@ def Router {
 		let listenerId = window.OnHashChange((newHash: String) => {
 			let fromPath = data.fullPathSig.Peek()
 			let rawTarget = NormalizeFullPath(newHash)
-			if rawTarget == fromPath { return }
+			if rawTarget == fromPath {
+				return
+			}
 			match ResolveGuards(data, rawTarget, fromPath) {
 				.None => {
 					window.SetHash("#" + fromPath)
@@ -214,7 +230,7 @@ def Router {
 		})
 		data.hashListener = listenerId
 		let router = Router{ inner: data }
-		reactivity.OnCleanup(() => router.Dispose())
+		reactivity.OnCleanup(=> router.Dispose())
 		router
 	}
 
@@ -236,7 +252,9 @@ def Router {
 		let listenerId = window.OnPopState((newPath: String) => {
 			let fromPath = data.fullPathSig.Peek()
 			let rawTarget = NormalizeFullPath(newPath)
-			if rawTarget == fromPath { return }
+			if rawTarget == fromPath {
+				return
+			}
 			match ResolveGuards(data, rawTarget, fromPath) {
 				.None => {
 					window.ReplaceState(fromPath)
@@ -253,7 +271,7 @@ def Router {
 		})
 		data.popStateListener = listenerId
 		let router = Router{ inner: data }
-		reactivity.OnCleanup(() => router.Dispose())
+		reactivity.OnCleanup(=> router.Dispose())
 		router
 	}
 
@@ -303,13 +321,13 @@ def Router {
 		self.inner.nextGuardId += 1
 		let entry = box RouteGuardEntry{ id: id; active: true; guard: guard }
 		self.inner.guards.Push(entry)
-		reactivity.OnCleanup(() => self.RemoveGuard(id))
+		reactivity.OnCleanup(=> self.RemoveGuard(id))
 		id
 	}
 
 	/// Removes a previously registered navigation guard. Idempotent.
 	pub fun RemoveGuard(self, id: I64) {
-		var kept = List[^RouteGuardEntry].New()
+		let kept = List[^RouteGuardEntry].New()
 		for i in 0..self.inner.guards.Len() {
 			if let .Some(entry) = self.inner.guards.Get(i) {
 				if entry.id == id {
@@ -405,7 +423,9 @@ def Router {
 
 	/// Unregisters any window listeners and guards attached by this router. Idempotent.
 	pub fun Dispose(self) {
-		if self.inner.disposed { return }
+		if self.inner.disposed {
+			return
+		}
 		self.inner.disposed = true
 		if self.inner.hashListener.IsValid() {
 			window.OffHashChange(self.inner.hashListener)
@@ -431,8 +451,11 @@ pub fun CreateHistoryRouter() -> Router {
 
 /// Builds an `<a>` element bound to `router` that navigates to `to` on click.
 pub fun Link(router: Router, to: String, label: String) -> El {
-	A().Href(router.HrefFor(to)).Text(label).OnClick((ev: dom.Event) => {
-		_ = ev
-		router.Navigate(to)
-	})
+	A()
+		.Href(router.HrefFor(to))
+		.Text(label)
+		.OnClick((ev: dom.Event) => {
+			_ = ev
+			router.Navigate(to)
+		})
 }

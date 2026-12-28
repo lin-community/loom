@@ -20,7 +20,7 @@ def[T] Field[T] {
 	pub fun New(initial: T, validator: (T) -> ?String) -> Field[T] {
 		let valueSig = Signal.New(initial)
 		let resetVer = valueSig.inner.node.version
-		let errorComp = Computed.New(() => validator(valueSig.Get()))
+		let errorComp = Computed.New(=> validator(valueSig.Get()))
 		Field{
 			inner: box FieldData[T]{
 				initial: initial
@@ -45,10 +45,10 @@ def[T] Field[T] {
 
 	/// Updates the field's value and marks it dirty in a single batch.
 	pub fun Set(self, val: T) {
-		Batch(() => {
+		Batch { =>
 			self.inner.valueSig.Set(val)
 			self.inner.dirtySig.Set(true)
-		})
+		}
 	}
 
 	/// Returns the underlying `Signal[T]` for two-way bindings (e.g. `ModelValue`).
@@ -89,12 +89,12 @@ def[T] Field[T] {
 
 	/// Resets the field to its initial value and clears touched/dirty flags in a batch.
 	pub fun Reset(self) {
-		Batch(() => {
+		Batch { =>
 			self.inner.valueSig.Set(self.inner.initial)
 			self.inner.resetVersion = self.inner.valueSig.inner.node.version
 			self.inner.dirtySig.Set(false)
 			self.inner.touchedSig.Set(false)
-		})
+		}
 	}
 }
 
@@ -169,32 +169,34 @@ def Form {
 
 	/// Marks all registered fields as touched in a single batch.
 	pub fun TouchAll(self) {
-		Batch(() => {
+		Batch { =>
 			for i in 0..self.inner.fields.Len() {
 				if let .Some(ops) = self.inner.fields.Get(i) {
 					ops.touch()
 				}
 			}
-		})
+		}
 	}
 
 	/// Resets all registered fields to their initial values in a single batch.
 	pub fun ResetAll(self) {
-		Batch(() => {
+		Batch { =>
 			for i in 0..self.inner.fields.Len() {
 				if let .Some(ops) = self.inner.fields.Get(i) {
 					ops.reset()
 				}
 			}
-		})
+		}
 	}
 
 	/// Touches all fields and invokes `onValid` only if every registered field is valid.
 	/// Returns `true` if submission succeeded, `false` if blocked by validation errors.
 	pub fun Submit(self, onValid: () -> Unit) -> Bool {
 		self.TouchAll()
-		let valid = Untrack(() => self.IsValid())
-		if !valid { return false }
+		let valid = Untrack(=> self.IsValid())
+		if !valid {
+			return false
+		}
 		onValid()
 		true
 	}

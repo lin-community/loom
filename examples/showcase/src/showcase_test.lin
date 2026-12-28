@@ -145,32 +145,52 @@ fun TestPhase2ResourceFetchRaceGuardAndWebSocketZeroLeak(t: ^testing.Test) {
 	// 1. Resource + web.fetch + Suspense (ResourceView)
 	fetch.MockResponse("https://api.test/item/1", 200i32, "Item One")
 	let itemId = reactivity.Signal.New(1)
-	let fetchRes = reactivity.CreateResource(() => itemId.Get(), (id: I64, resolve: (String) -> Unit, reject: (String) -> Unit) => {
-		_ = fetch.Get("https://api.test/item/${id}", (resp: fetch.FetchResponse) => {
-			if resp.ok {
-				resolve(resp.body)
-			} else {
-				reject("HTTP ${resp.status}")
-			}
-		})
-	})
+	let fetchRes = reactivity.CreateResource(
+		=> itemId.Get(),
+		(id: I64, resolve: (String) -> Unit, reject: (String) -> Unit) => {
+			_ = fetch.Get("https://api.test/item/${id}", (resp: fetch.FetchResponse) => {
+				if resp.ok {
+					resolve(resp.body)
+				} else {
+					reject("HTTP ${resp.status}")
+				}
+			})
+		},
+	)
 
 	let root = dom.DocumentBody()
-	let handle = loom.Mount(root, () => { loom.Div().Id("resource-host").Child(loom.Suspense(fetchRes, () => { loom.Span().Id("res-loading").Text("Loading...").Build() }, (err: String) => { loom.Span().Id("res-error").Text("Err: ${err}").Build() }, (data: String) => { loom.Span().Id("res-data").Text("Data: ${data}").Build() })).Build() })
+	let handle = loom.Mount(root) { =>
+		loom.Div()
+			.Id("resource-host")
+			.Child(loom.Suspense(
+				fetchRes,
+				=> { loom.Span().Id("res-loading").Text("Loading...").Build() },
+				(err: String) => {
+					loom.Span().Id("res-error").Text("Err: ${err}").Build()
+				},
+				(data: String) => {
+					loom.Span().Id("res-data").Text("Data: ${data}").Build()
+				},
+			))
+			.Build()
+	}
 	t.Equal(dom.GetText(MustQuery(t, "#res-data")), "Data: Item One")
 
 	// 2. Resource race-condition guard
 	let req1 = box PendingResolver{ resolve: .None }
 	let req2 = box PendingResolver{ resolve: .None }
 	let query = reactivity.Signal.New(1)
-	let raceRes = reactivity.CreateResource(() => query.Get(), (q: I64, resolve: (String) -> Unit, reject: (String) -> Unit) => {
-		_ = reject
-		if q == 1 {
-			req1.resolve = .Some(resolve)
-		} else {
-			req2.resolve = .Some(resolve)
-		}
-	})
+	let raceRes = reactivity.CreateResource(
+		=> query.Get(),
+		(q: I64, resolve: (String) -> Unit, reject: (String) -> Unit) => {
+			_ = reject
+			if q == 1 {
+				req1.resolve = .Some(resolve)
+			} else {
+				req2.resolve = .Some(resolve)
+			}
+		},
+	)
 
 	query.Set(2)
 	if let .Some(r2) = req2.resolve {
@@ -196,9 +216,9 @@ fun TestPhase2ResourceFetchRaceGuardAndWebSocketZeroLeak(t: ^testing.Test) {
 	}
 	let sock = ws.Connect("wss://echo.test/ws")
 	t.Equal(ws.ActiveSocketCount(), preSockets + 1)
-	ws.OnOpen(sock, () => {
+	ws.OnOpen(sock) { =>
 		log.opened = true
-	})
+	}
 	ws.OnMessage(sock, (msg: String) => { log.messages.Push(msg) })
 	ws.OnClose(sock, (code: I32, reason: String) => {
 		log.closedCode = code
@@ -253,7 +273,7 @@ fun TestPhase3RouterQueryGuardsScopedStyleFormTransitionAndWebApis(t: ^testing.T
 	t.Equal(window.InnerWidth(), 1440.0)
 	t.Equal(window.InnerHeight(), 900.0)
 
-	window.DownloadText("export.json", "{\"ok\":true}", "application/json")
+	window.DownloadText("export.json", #"{"ok":true}"#, "application/json")
 	t.Equal(window.DownloadedFiles().Get(0), .Some("export.json"))
 
 	let obsCap = box ObserverCapture{
@@ -320,9 +340,16 @@ fun TestPhase3RouterQueryGuardsScopedStyleFormTransitionAndWebApis(t: ^testing.T
 	fetch.MockResponse("https://api.test/user/1", 200i32, "updated")
 	var hdrs = Map[String, String].New()
 	hdrs.Set("Authorization", "Bearer tok")
-	_ = fetch.RequestWithHeaders("PUT", "https://api.test/user/1", hdrs, "{\"name\":\"Loom\"}", 3000i32, (r: fetch.FetchResponse) => {
-		obsCap.fetchBody = r.body
-	})
+	_ = fetch.RequestWithHeaders(
+		"PUT",
+		"https://api.test/user/1",
+		hdrs,
+		#"{"name":"Loom"}"#,
+		3000i32,
+		(r: fetch.FetchResponse) => {
+			obsCap.fetchBody = r.body
+		},
+	)
 	t.Equal(obsCap.fetchBody, "updated")
 	_ = fetch.Delete("https://api.test/user/1", (r: fetch.FetchResponse) => {
 		obsCap.fetchBody = "del:${r.status}"
@@ -393,7 +420,7 @@ fun TestPhase3HydrateReusesPreRenderedNodesAndZeroLeak(t: ^testing.Test) {
 
 	// 1. Pre-render static SSR DOM tree into container (zero active effects/listeners left behind)
 	let ssrCount = reactivity.Signal.New(0)
-	let ssrHtml = loom.RenderStatic(container, () => RenderHydrateWidget(ssrCount))
+	let ssrHtml = loom.RenderStatic(container, => RenderHydrateWidget(ssrCount))
 	t.Assert(ssrHtml.Contains("Hydrated: 0"))
 	t.Equal(reactivity.ActiveEffectCount(), preEffects)
 	t.Equal(dom.ActiveListenerCount(), preListeners)
@@ -405,7 +432,7 @@ fun TestPhase3HydrateReusesPreRenderedNodesAndZeroLeak(t: ^testing.Test) {
 
 	// 2. Hydrate container -> MUST reuse exact same NodeIds without recreating DOM!
 	let liveCount = reactivity.Signal.New(0)
-	let handle = loom.Hydrate(container, () => RenderHydrateWidget(liveCount))
+	let handle = loom.Hydrate(container, => RenderHydrateWidget(liveCount))
 
 	t.Equal(MustQuery(t, "#hydrate-widget"), preWidget)
 	t.Equal(MustQuery(t, "#hydrate-count"), preCount)

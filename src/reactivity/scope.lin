@@ -76,7 +76,9 @@ fun RunScopeCleanupsAndChildren(node: ^ScopeNode) {
 }
 
 fun DisposeScopeNode(node: ^ScopeNode) {
-	if node.disposed { return }
+	if node.disposed {
+		return
+	}
 	node.disposed = true
 	let rt = GetRuntime()
 	if node.counted {
@@ -147,7 +149,7 @@ pub fun CreateScope() -> Scope {
 /// returns the created `Scope`.
 pub fun CreateRoot(fn: (Scope) -> Unit) -> Scope {
 	let scope = Scope.NewDetached()
-	scope.Run(() => fn(scope))
+	scope.Run(=> fn(scope))
 	scope
 }
 

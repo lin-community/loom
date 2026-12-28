@@ -29,19 +29,19 @@ fun TestSignalBasicAndPeekUntrack(t: ^testing.Test) {
 	t.Equal(a.Get(), 10)
 	t.Equal(a.Peek(), 10)
 
-	a.Update((x) => x + 5)
+	a.Update(x => x + 5)
 	t.Equal(a.Peek(), 15)
 
-	let handle = Effect(() => {
+	let handle = Effect { =>
 		runs.n += 1
 		let av = a.Get()
 		let bv = b.Peek()
-		let cv = Untrack(() => b.Get())
-		Untrack(() => {
+		let cv = Untrack(=> b.Get())
+		Untrack { =>
 			_ = b.Get()
-		})
+		}
 		lastSum.n = av + bv + cv
-	})
+	}
 
 	t.Equal(runs.n, 1)
 	t.Equal(lastSum.n, 55)
@@ -75,18 +75,18 @@ fun TestComputedLazyAndDiamondGlitchFree(t: ^testing.Test) {
 	let eRuns = NewCounter()
 	let observed = NewCounter()
 
-	let b = Computed.New(() => {
+	let b = Computed.New { =>
 		bRuns.n += 1
 		a.Get() * 2
-	})
-	let c = Computed.New(() => {
+	}
+	let c = Computed.New { =>
 		cRuns.n += 1
 		a.Get() + 10
-	})
-	let d = Computed.New(() => {
+	}
+	let d = Computed.New { =>
 		dRuns.n += 1
 		b.Get() + c.Get()
-	})
+	}
 
 	// Lazy: nothing computed before first read.
 	t.Equal(bRuns.n, 0)
@@ -105,10 +105,10 @@ fun TestComputedLazyAndDiamondGlitchFree(t: ^testing.Test) {
 	t.Equal(dRuns.n, 1)
 
 	// Attach an effect to the bottom of the diamond.
-	let eff = Effect(() => {
+	let eff = Effect { =>
 		eRuns.n += 1
 		observed.n = d.Get()
-	})
+	}
 	t.Equal(eRuns.n, 1)
 	t.Equal(observed.n, 13)
 	t.Equal(dRuns.n, 1)
@@ -129,15 +129,15 @@ fun TestComputedLazyAndDiamondGlitchFree(t: ^testing.Test) {
 fun TestDiamondDirectEffectReadsBothBranches(t: ^testing.Test) {
 	let baseEffects = ActiveEffectCount()
 	let a = Signal.New(2)
-	let b = Computed.New(() => a.Get() * 10)
-	let c = Computed.New(() => a.Get() * 100)
+	let b = Computed.New(=> a.Get() * 10)
+	let c = Computed.New(=> a.Get() * 100)
 	let eRuns = NewCounter()
 	let lastVal = NewCounter()
 
-	let eff = Effect(() => {
+	let eff = Effect { =>
 		eRuns.n += 1
 		lastVal.n = b.Get() + c.Get()
-	})
+	}
 	t.Equal(eRuns.n, 1)
 	t.Equal(lastVal.n, 220)
 
@@ -158,14 +158,14 @@ fun TestDynamicBranchDependencySwitching(t: ^testing.Test) {
 	let runs = NewCounter()
 	let out = NewCounter()
 
-	let eff = Effect(() => {
+	let eff = Effect { =>
 		runs.n += 1
 		if flag.Get() {
 			out.n = left.Get()
 		} else {
 			out.n = right.Get()
 		}
-	})
+	}
 
 	t.Equal(runs.n, 1)
 	t.Equal(out.n, 1)
@@ -204,16 +204,20 @@ fun TestNestedEffectAndOnCleanup(t: ^testing.Test) {
 	let innerRuns = NewCounter()
 	let log = NewLog()
 
-	let outer = Effect(() => {
+	let outer = Effect { =>
 		outerRuns.n += 1
 		let ov = outerSig.Get()
-		OnCleanup(() => { log.items.Push("outer-clean-${ov.ToString()}") })
-		_ = Effect(() => {
+		OnCleanup { =>
+			log.items.Push("outer-clean-${ov.ToString()}")
+		}
+		_ = Effect { =>
 			innerRuns.n += 1
 			let iv = innerSig.Get()
-			OnCleanup(() => { log.items.Push("inner-clean-${ov.ToString()}-${iv.ToString()}") })
-		})
-	})
+			OnCleanup { =>
+				log.items.Push("inner-clean-${ov.ToString()}-${iv.ToString()}")
+			}
+		}
+	}
 
 	t.Equal(outerRuns.n, 1)
 	t.Equal(innerRuns.n, 1)
@@ -258,35 +262,35 @@ fun TestBatchAndNestedBatch(t: ^testing.Test) {
 	let runs = NewCounter()
 	let sum = NewCounter()
 
-	let eff = Effect(() => {
+	let eff = Effect { =>
 		runs.n += 1
 		sum.n = a.Get() + b.Get() + c.Get()
-	})
+	}
 	t.Equal(runs.n, 1)
 	t.Equal(sum.n, 6)
 
 	// Single batch merges multiple writes into one effect flush.
-	Batch(() => {
+	Batch { =>
 		a.Set(10)
 		b.Set(20)
 		c.Set(30)
-	})
+	}
 	t.Equal(runs.n, 2)
 	t.Equal(sum.n, 60)
 
 	// Nested batch flushes only when outermost batch finishes, and returns value.
-	let ret = Batch(() => {
+	let ret = Batch { =>
 		a.Set(100)
-		let innerRet = Batch(() => {
+		let innerRet = Batch { =>
 			b.Set(200)
 			t.Equal(runs.n, 2)
 			42
-		})
-		// Still inside outer batch: must not have flushed yet!
+		}
 		t.Equal(runs.n, 2)
 		c.Set(300)
 		innerRet
-	})
+	}
+	// Still inside outer batch: must not have flushed yet!
 	t.Equal(ret, 42)
 	t.Equal(runs.n, 3)
 	t.Equal(sum.n, 600)
@@ -311,26 +315,26 @@ fun TestScopeTreeDisposalAndCleanupOrder(t: ^testing.Test) {
 	let detached = Scope.NewDetached()
 	t.Equal(ActiveScopeCount(), baseScopes + 2)
 
-	let childRef = RunInScope(root, () => {
-		OnCleanup(() => log.items.Push("root-1"))
-		OnCleanup(() => log.items.Push("root-2"))
-		_ = Effect(() => {
+	let childRef = RunInScope(root) { =>
+		OnCleanup(=> log.items.Push("root-1"))
+		OnCleanup(=> log.items.Push("root-2"))
+		_ = Effect { =>
 			effRuns.n += 1
 			let _v = sig.Get()
-			OnCleanup(() => log.items.Push("root-eff-clean"))
-		})
+			OnCleanup(=> log.items.Push("root-eff-clean"))
+		}
 		Scope.New()
-	})
-	let grandRef = childRef.Run(() => {
-		OnCleanup(() => log.items.Push("child-1"))
-		_ = Effect(() => {
+	}
+	let grandRef = childRef.Run { =>
+		OnCleanup(=> log.items.Push("child-1"))
+		_ = Effect { =>
 			effRuns.n += 1
 			let _v = sig.Get()
-			OnCleanup(() => log.items.Push("child-eff-clean"))
-		})
+			OnCleanup(=> log.items.Push("child-eff-clean"))
+		}
 		Scope.New()
-	})
-	grandRef.Run(() => { OnCleanup(() => log.items.Push("grand-1")) })
+	}
+	grandRef.Run { => OnCleanup(=> log.items.Push("grand-1")) }
 
 	t.Equal(ActiveScopeCount(), baseScopes + 4)
 	t.Equal(ActiveEffectCount(), baseEffects + 2)
@@ -370,19 +374,19 @@ fun TestWatchAndWatchImmediate(t: ^testing.Test) {
 	let other = Signal.New(100)
 	let log = NewLog()
 
-	let w1 = Watch(() => s.Get(), (next, prev) => {
-		// Reading `other` inside callback must be untracked.
+	let w1 = Watch(=> s.Get()) { next, prev =>
 		let o = other.Get()
 		log.items.Push("w1:${prev.ToString()}->${next.ToString()}:${o.ToString()}")
-	})
+	}
+	// Reading `other` inside callback must be untracked.
 
-	let w2 = WatchImmediate(() => s.Get(), (next, prevOpt) => {
+	let w2 = WatchImmediate(=> s.Get()) { next, prevOpt =>
 		let prevStr = match prevOpt {
 			.Some(p) => p.ToString()
 			.None => "none"
 		}
 		log.items.Push("w2:${prevStr}->${next.ToString()}")
-	})
+	}
 
 	// WatchImmediate fired once, Watch did not.
 	t.Equal(log.items.Len(), 1)
@@ -409,11 +413,11 @@ fun TestCycleProtection(t: ^testing.Test) {
 	// 1. Self-triggering effect does not loop infinitely.
 	let selfSig = Signal.New(0)
 	let selfRuns = NewCounter()
-	let selfEff = Effect(() => {
+	let selfEff = Effect { =>
 		selfRuns.n += 1
 		let v = selfSig.Get()
 		selfSig.Set(v + 1)
-	})
+	}
 	t.Equal(selfRuns.n, 1)
 	t.Equal(selfSig.Peek(), 1)
 	selfEff.Dispose()
@@ -422,18 +426,18 @@ fun TestCycleProtection(t: ^testing.Test) {
 	let beforeHits = CycleGuardHits()
 	let x = Signal.New(0)
 	let y = Signal.New(0)
-	let e1 = Effect(() => {
+	let e1 = Effect { =>
 		let v = x.Get()
 		if v > 0 {
 			y.Set(v + 1)
 		}
-	})
-	let e2 = Effect(() => {
+	}
+	let e2 = Effect { =>
 		let v = y.Get()
 		if v > 0 {
 			x.Set(v + 1)
 		}
-	})
+	}
 	x.Set(1)
 	t.Assert(CycleGuardHits() > beforeHits)
 	e1.Dispose()
@@ -441,12 +445,12 @@ fun TestCycleProtection(t: ^testing.Test) {
 
 	// 3. Circular Computed dependency is detected cleanly without stack overflow.
 	let holder: List[Computed[I64]] = List.New()
-	let cyclic = Computed.New(() => {
+	let cyclic = Computed.New { =>
 		match holder.Get(0) {
 			.Some(c) => c.Get() + 1
 			.None => 0
 		}
-	})
+	}
 	holder.Push(cyclic)
 	let caught = NewCounter()
 	match recover { cyclic.Get() } {
@@ -469,27 +473,26 @@ fun TestChildScopeEarlyDisposeAndCreateRoot(t: ^testing.Test) {
 	let log = NewLog()
 	let item1Box = box ScopeBox{ scope: .None }
 
-	let root = CreateRoot((r) => {
+	let root = CreateRoot { r =>
 		let s1 = Scope.New()
-		s1.Run(() => {
-			OnCleanup(() => log.items.Push("item1-clean"))
-			_ = Effect(() => {
+		s1.Run { =>
+			OnCleanup(=> log.items.Push("item1-clean"))
+			_ = Effect { =>
 				item1Runs.n += 1
 				_ = sig.Get()
-			})
-		})
+			}
+		}
 		item1Box.scope = .Some(s1)
-
 		let s2 = Scope.New()
-		s2.Run(() => {
-			OnCleanup(() => log.items.Push("item2-clean"))
-			_ = Effect(() => {
+		s2.Run { =>
+			OnCleanup(=> log.items.Push("item2-clean"))
+			_ = Effect { =>
 				item2Runs.n += 1
 				_ = sig.Get()
-			})
-		})
+			}
+		}
 		_ = r.Id()
-	})
+	}
 
 	t.Equal(ActiveScopeCount(), baseScopes + 3)
 	t.Equal(ActiveEffectCount(), baseEffects + 2)
@@ -524,14 +527,14 @@ fun TestDeepDiamondAndComputedDynamicBranch(t: ^testing.Test) {
 	let a = Signal.New(1)
 	let dRuns = NewCounter()
 
-	let b1 = Computed.New(() => a.Get() + 1)
-	let b2 = Computed.New(() => b1.Get() * 2)
-	let c1 = Computed.New(() => a.Get() + 10)
-	let c2 = Computed.New(() => c1.Get() * 3)
-	let d = Computed.New(() => {
+	let b1 = Computed.New(=> a.Get() + 1)
+	let b2 = Computed.New(=> b1.Get() * 2)
+	let c1 = Computed.New(=> a.Get() + 10)
+	let c2 = Computed.New(=> c1.Get() * 3)
+	let d = Computed.New { =>
 		dRuns.n += 1
 		b2.Get() + c2.Get()
-	})
+	}
 
 	t.Equal(d.Get(), 37)
 	t.Equal(dRuns.n, 1)
@@ -545,14 +548,10 @@ fun TestDeepDiamondAndComputedDynamicBranch(t: ^testing.Test) {
 	let x = Signal.New(10)
 	let y = Signal.New(20)
 	let branchRuns = NewCounter()
-	let branch = Computed.New(() => {
+	let branch = Computed.New { =>
 		branchRuns.n += 1
-		if cond.Get() {
-			x.Get()
-		} else {
-			y.Get()
-		}
-	})
+		if cond.Get() { x.Get() } else { y.Get() }
+	}
 
 	t.Equal(branch.Get(), 10)
 	t.Equal(branchRuns.n, 1)
@@ -586,42 +585,43 @@ fun TestContextNestedOverrideFallbackAndDisposal(t: ^testing.Test) {
 	let root = Scope.NewDetached()
 	let log = NewLog()
 
-	root.Run(() => {
-		// Before Provide: still defaultValue.
+	root.Run { =>
 		t.Equal(UseContext(themeCtx), "light")
 		t.Assert(!HasContext(themeCtx))
-
 		Provide(themeCtx, "dark")
 		Provide(levelCtx, 1)
 		t.Equal(UseContext(themeCtx), "dark")
 		t.Equal(UseContext(levelCtx), 1)
 		t.Assert(HasContext(themeCtx))
-
-		// Nested child scope inherits parent context and can override locally.
 		let childA = Scope.New()
-		childA.Run(() => {
+		childA.Run { =>
 			t.Equal(UseContext(themeCtx), "dark")
 			Provide(themeCtx, "neon")
 			Provide(levelCtx, 2)
 			t.Equal(UseContext(themeCtx), "neon")
 			t.Equal(UseContext(levelCtx), 2)
-
 			let grand = Scope.New()
-			grand.Run(() => {
+			grand.Run { =>
 				t.Equal(UseContext(themeCtx), "neon")
 				t.Equal(UseContext(levelCtx), 2)
-				// Effect inside grandchild inherits context through Effect's innerScope.
-				_ = Effect(() => { log.items.Push("${UseContext(themeCtx)}-${UseContext(levelCtx).ToString()}") })
-			})
-		})
-
-		// Sibling child scope still sees root's "dark", unaffected by childA's override.
+				_ = Effect { =>
+					log.items.Push("${UseContext(themeCtx)}-${UseContext(levelCtx).ToString()}")
+				}
+			}
+		}
 		let childB = Scope.New()
-		childB.Run(() => {
+		childB.Run { =>
 			t.Equal(UseContext(themeCtx), "dark")
 			t.Equal(UseContext(levelCtx), 1)
-		})
-	})
+		}
+	}
+	// Before Provide: still defaultValue.
+
+	// Nested child scope inherits parent context and can override locally.
+
+	// Effect inside grandchild inherits context through Effect's innerScope.
+
+	// Sibling child scope still sees root's "dark", unaffected by childA's override.
 
 	t.Equal(log.items.Len(), 1)
 	t.Equal(log.items.Get(0) ?? "", "neon-2")
@@ -653,17 +653,19 @@ fun TestResourceRaceGuardRefetchMutateAndScopeDisposal(t: ^testing.Test) {
 	let observedStates = NewLog()
 
 	let root = Scope.NewDetached()
-	let resBox = root.Run(() => {
-		let res = CreateResource[I64, String](() => userId.Get(), (id, resolve, reject) => { queue.items.Push(box PendingReq{ id: id; resolve: resolve; reject: reject }) })
-		_ = Effect(() => {
+	let resBox = root.Run { =>
+		let res = CreateResource[I64, String](=> userId.Get()) { id, resolve, reject =>
+			queue.items.Push(box PendingReq{ id: id; resolve: resolve; reject: reject })
+		}
+		_ = Effect { =>
 			match res.State() {
 				.Pending => observedStates.items.Push("pending")
 				.Ready(v) => observedStates.items.Push("ready:${v}")
 				.Failed(e) => observedStates.items.Push("failed:${e}")
 			}
-		})
+		}
 		res
-	})
+	}
 
 	// Initial fetch triggered for id=1.
 	t.Assert(resBox.Loading())
@@ -736,7 +738,11 @@ fun TestManualResourceLifecycle(t: ^testing.Test) {
 	let queue = box ReqQueue{ items: List.New() }
 
 	let root = Scope.NewDetached()
-	let res = root.Run(() => { CreateManualResource[String]((resolve, reject) => { queue.items.Push(box PendingReq{ id: 0; resolve: resolve; reject: reject }) }) })
+	let res = root.Run { =>
+		CreateManualResource[String] { resolve, reject =>
+			queue.items.Push(box PendingReq{ id: 0; resolve: resolve; reject: reject })
+		}
+	}
 
 	t.Assert(res.Loading())
 	t.Equal(queue.items.Len(), 1)
@@ -759,20 +765,16 @@ fun TestFieldAndFormValidationLifecycle(t: ^testing.Test) {
 	let baseEffects = ActiveEffectCount()
 	let baseScopes = ActiveScopeCount()
 
-	let name = CreateField("", (v) => {
+	let name = CreateField("") { v =>
 		if v == "" {
 			.Some("name is required")
 		} else {
 			.None
 		}
-	})
-	let age = CreateField(0, (v) => {
-		if v < 18 {
-			.Some("must be 18+")
-		} else {
-			.None
-		}
-	})
+	}
+	let age = CreateField(0) { v =>
+		if v < 18 { .Some("must be 18+") } else { .None }
+	}
 
 	let form = CreateForm()
 	form.Register(name)
@@ -794,23 +796,23 @@ fun TestFieldAndFormValidationLifecycle(t: ^testing.Test) {
 	// Track live validity changes via Effect inside a Scope.
 	let validLog = NewLog()
 	let root = Scope.NewDetached()
-	root.Run(() => {
-		_ = Effect(() => {
+	root.Run { =>
+		_ = Effect { =>
 			if form.IsValid() {
 				validLog.items.Push("valid")
 			} else {
 				validLog.items.Push("invalid")
 			}
-		})
-	})
+		}
+	}
 	t.Equal(validLog.items.Len(), 1)
 	t.Equal(validLog.items.Get(0) ?? "", "invalid")
 
 	// Submitting while invalid touches all fields and blocks callback.
 	let submitCount = NewCounter()
-	let ok1 = form.Submit(() => {
+	let ok1 = form.Submit { =>
 		submitCount.n += 1
-	})
+	}
 	t.Assert(!ok1)
 	t.Equal(submitCount.n, 0)
 	t.Assert(name.Touched())
@@ -835,9 +837,9 @@ fun TestFieldAndFormValidationLifecycle(t: ^testing.Test) {
 	t.Equal(validLog.items.Get(validLog.items.Len() - 1) ?? "", "valid")
 
 	// Submitting while valid invokes callback and returns true.
-	let ok2 = form.Submit(() => {
+	let ok2 = form.Submit { =>
 		submitCount.n += 1
-	})
+	}
 	t.Assert(ok2)
 	t.Equal(submitCount.n, 1)
 

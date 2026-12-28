@@ -23,7 +23,9 @@ pub struct Resource[T] {
 }
 
 fun DisposeResourceData[T](data: ^ResourceData[T]) {
-	if data.disposed { return }
+	if data.disposed {
+		return
+	}
 	data.disposed = true
 	data.requestSeq += 1
 	if let .Some(eff) = data.sourceEffect {
@@ -71,7 +73,9 @@ def[T] Resource[T] {
 	/// Re-triggers the underlying fetcher. Any earlier in-flight request is
 	/// automatically invalidated by the sequence guard.
 	pub fun Refetch(self) {
-		if self.inner.disposed { return }
+		if self.inner.disposed {
+			return
+		}
 		if let .Some(fn) = self.inner.refetchFn {
 			fn()
 		}
@@ -80,7 +84,9 @@ def[T] Resource[T] {
 	/// Directly sets the resource to `Ready(val)` and invalidates any earlier
 	/// in-flight request so stale responses cannot overwrite the mutated value.
 	pub fun Mutate(self, val: T) {
-		if self.inner.disposed { return }
+		if self.inner.disposed {
+			return
+		}
 		self.inner.requestSeq += 1
 		self.inner.stateSig.Set(.Ready(val))
 	}
@@ -88,7 +94,9 @@ def[T] Resource[T] {
 	/// Directly sets the resource to `Failed(err)` and invalidates any earlier
 	/// in-flight request.
 	pub fun Fail(self, err: String) {
-		if self.inner.disposed { return }
+		if self.inner.disposed {
+			return
+		}
 		self.inner.requestSeq += 1
 		self.inner.stateSig.Set(.Failed(err))
 	}
@@ -120,33 +128,39 @@ pub fun CreateResource[S, T](source: () -> S, fetcher: (S, (T) -> Unit, (String)
 	}
 
 	let runWithSource = (srcVal: S) => {
-		if data.disposed { return }
+		if data.disposed {
+			return
+		}
 		data.requestSeq += 1
 		let seq = data.requestSeq
 		data.stateSig.Set(.Pending)
 		let resolve = (val: T) => {
-			if data.disposed || data.requestSeq != seq { return }
+			if data.disposed || data.requestSeq != seq {
+				return
+			}
 			data.stateSig.Set(.Ready(val))
 		}
 		let reject = (err: String) => {
-			if data.disposed || data.requestSeq != seq { return }
+			if data.disposed || data.requestSeq != seq {
+				return
+			}
 			data.stateSig.Set(.Failed(err))
 		}
-		Untrack(() => fetcher(srcVal, resolve, reject))
+		Untrack(=> fetcher(srcVal, resolve, reject))
 	}
 
-	data.refetchFn = .Some(() => {
-		let cur = Untrack(() => source())
+	data.refetchFn = .Some(=> {
+		let cur = Untrack(=> source())
 		runWithSource(cur)
 	})
 
-	let eff = Effect(() => {
+	let eff = Effect { =>
 		let srcVal = source()
-		Untrack(() => runWithSource(srcVal))
-	})
+		Untrack(=> runWithSource(srcVal))
+	}
 	data.sourceEffect = .Some(eff)
 
-	OnCleanup(() => DisposeResourceData(data))
+	OnCleanup(=> DisposeResourceData(data))
 	Resource{ inner: data }
 }
 
@@ -163,23 +177,29 @@ pub fun CreateManualResource[T](fetcher: ((T) -> Unit, (String) -> Unit) -> Unit
 	}
 
 	let runFetch = () => {
-		if data.disposed { return }
+		if data.disposed {
+			return
+		}
 		data.requestSeq += 1
 		let seq = data.requestSeq
 		data.stateSig.Set(.Pending)
 		let resolve = (val: T) => {
-			if data.disposed || data.requestSeq != seq { return }
+			if data.disposed || data.requestSeq != seq {
+				return
+			}
 			data.stateSig.Set(.Ready(val))
 		}
 		let reject = (err: String) => {
-			if data.disposed || data.requestSeq != seq { return }
+			if data.disposed || data.requestSeq != seq {
+				return
+			}
 			data.stateSig.Set(.Failed(err))
 		}
-		Untrack(() => fetcher(resolve, reject))
+		Untrack(=> fetcher(resolve, reject))
 	}
 
 	data.refetchFn = .Some(runFetch)
-	OnCleanup(() => DisposeResourceData(data))
+	OnCleanup(=> DisposeResourceData(data))
 	runFetch()
 	Resource{ inner: data }
 }

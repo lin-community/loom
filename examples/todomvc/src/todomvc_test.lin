@@ -52,17 +52,17 @@ fun TestTodoMvcSsrRenderToStringZeroLeak(t: ^testing.Test) {
 
 	let html = RenderTodoSsr()
 
-	t.Assert(html.Contains("id=\"todomvc-app\""))
-	t.Assert(html.Contains("id=\"app-title\""))
+	t.Assert(html.Contains(#"id="todomvc-app""#))
+	t.Assert(html.Contains(#"id="app-title""#))
 	t.Assert(html.Contains("todos"))
 	t.Assert(html.Contains("Total: 2"))
 	t.Assert(html.Contains("Active: 2"))
 	t.Assert(html.Contains("Completed: 0"))
 	t.Assert(html.Contains("Learn Lin"))
 	t.Assert(html.Contains("Build with Loom"))
-	t.Assert(html.Contains("href=\"#/all\""))
-	t.Assert(html.Contains("href=\"#/active\""))
-	t.Assert(html.Contains("href=\"#/completed\""))
+	t.Assert(html.Contains(##"href="#/all""##))
+	t.Assert(html.Contains(##"href="#/active""##))
+	t.Assert(html.Contains(##"href="#/completed""##))
 
 	// RenderToString must dispose its temporary scope completely.
 	t.Equal(reactivity.ActiveEffectCount(), baseEffects)

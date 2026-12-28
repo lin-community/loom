@@ -16,7 +16,7 @@ fun ClaimOrCreateAnchor(parent: dom.NodeId, marker: String, anchor: dom.NodeId) 
 
 fun NewChildScope(ownerScope: ?reactivity.Scope) -> reactivity.Scope {
 	match ownerScope {
-		.Some(owner) => owner.Run(() => reactivity.Scope.New())
+		.Some(owner) => owner.Run(=> reactivity.Scope.New())
 		.None => reactivity.Scope.NewDetached()
 	}
 }
@@ -61,33 +61,31 @@ pub fun Show(cond: () -> Bool, render: () -> View, fallback: () -> View) -> View
 		// Dispose the unused placeholder scope immediately so ActiveScopeCount stays exact.
 		st.branchScope.Dispose()
 
-		reactivity.OnCleanup(() => { DisposeShowBranch(st) })
+		reactivity.OnCleanup { => DisposeShowBranch(st) }
 
-		_ = reactivity.Effect(() => {
+		_ = reactivity.Effect { =>
 			let next = cond()
-			if st.initialized && st.showing == next { return }
-			reactivity.Untrack(() => {
+			if st.initialized && st.showing == next {
+				return
+			}
+			reactivity.Untrack { =>
 				DisposeShowBranch(st)
 				st.initialized = true
 				st.showing = next
 				let childScope = NewChildScope(ownerScope)
 				st.branchScope = childScope
 				st.hasScope = true
-				let view = childScope.Run(() => {
-					if next {
-						render()
-					} else {
-						fallback()
-					}
-				})
-				let mounted = childScope.Run(() => view.MountInto(parent, endAnchor))
+				let view = childScope.Run { =>
+					if next { render() } else { fallback() }
+				}
+				let mounted = childScope.Run(=> view.MountInto(parent, endAnchor))
 				st.branchNodes = mounted
-			})
-		})
+			}
+		}
 
 		AdvancePastHydrateNode(parent, endAnchor)
 
-		var out = List[dom.NodeId].New()
+		let out = List[dom.NodeId].New()
 		out.Push(endAnchor)
 		out
 	})
@@ -95,7 +93,7 @@ pub fun Show(cond: () -> Bool, render: () -> View, fallback: () -> View) -> View
 
 /// Convenience conditional view without a fallback branch.
 pub fun ShowWhen(cond: () -> Bool, render: () -> View) -> View {
-	Show(cond, render, () => Empty())
+	Show(cond, render, => Empty())
 }
 
 // ============================================================================
@@ -149,9 +147,9 @@ pub fun Switch(branches: List[SwitchBranch], fallback: () -> View) -> View {
 		}
 		st.branchScope.Dispose()
 
-		reactivity.OnCleanup(() => { DisposeSwitchBranch(st) })
+		reactivity.OnCleanup { => DisposeSwitchBranch(st) }
 
-		_ = reactivity.Effect(() => {
+		_ = reactivity.Effect { =>
 			var nextIdx = -1
 			for i in 0..branches.Len() {
 				if let .Some(br) = branches.Get(i) {
@@ -162,14 +160,16 @@ pub fun Switch(branches: List[SwitchBranch], fallback: () -> View) -> View {
 					}
 				}
 			}
-			if st.activeIndex == nextIdx { return }
-			reactivity.Untrack(() => {
+			if st.activeIndex == nextIdx {
+				return
+			}
+			reactivity.Untrack { =>
 				DisposeSwitchBranch(st)
 				st.activeIndex = nextIdx
 				let childScope = NewChildScope(ownerScope)
 				st.branchScope = childScope
 				st.hasScope = true
-				let view = childScope.Run(() => {
+				let view = childScope.Run { =>
 					if nextIdx >= 0 {
 						if let .Some(br) = branches.Get(nextIdx) {
 							let renderFn = br.render
@@ -177,15 +177,15 @@ pub fun Switch(branches: List[SwitchBranch], fallback: () -> View) -> View {
 						}
 					}
 					fallback()
-				})
-				let mounted = childScope.Run(() => view.MountInto(parent, endAnchor))
+				}
+				let mounted = childScope.Run(=> view.MountInto(parent, endAnchor))
 				st.branchNodes = mounted
-			})
-		})
+			}
+		}
 
 		AdvancePastHydrateNode(parent, endAnchor)
 
-		var out = List[dom.NodeId].New()
+		let out = List[dom.NodeId].New()
 		out.Push(endAnchor)
 		out
 	})
@@ -193,7 +193,7 @@ pub fun Switch(branches: List[SwitchBranch], fallback: () -> View) -> View {
 
 /// Convenience `Switch` without a fallback branch.
 pub fun SwitchWhen(branches: List[SwitchBranch]) -> View {
-	Switch(branches, () => Empty())
+	Switch(branches, => Empty())
 }
 
 // ============================================================================
@@ -233,7 +233,9 @@ fun DisposeTransitionBranch(st: ^TransitionState) {
 }
 
 fun ApplyClassToElements(nodes: List[dom.NodeId], cls: String, add: Bool) {
-	if cls == "" { return }
+	if cls == "" {
+		return
+	}
 	for i in 0..nodes.Len() {
 		if let .Some(n) = nodes.Get(i) {
 			if dom.NodeKind(n) == "element" {
@@ -253,7 +255,13 @@ fun ApplyClassToElements(nodes: List[dom.NodeId], cls: String, add: Bool) {
 /// - On leave (`cond() == false`): swaps `enterClass` -> `leaveClass` and disposes
 ///   the subtree `Scope` and DOM nodes after `durationMs` via `window.SetTimeout`.
 /// - On outer `Scope` disposal: cancels any pending timer and disposes cleanly (zero leaks).
-pub fun Transition(cond: () -> Bool, enterClass: String, leaveClass: String, durationMs: I32, render: () -> View) -> View {
+pub fun Transition(
+	cond: () -> Bool,
+	enterClass: String,
+	leaveClass: String,
+	durationMs: I32,
+	render: () -> View,
+) -> View {
 	View.New((parent: dom.NodeId, anchor: dom.NodeId) => {
 		let ownerScope = reactivity.CurrentScope()
 		let endAnchor = ClaimOrCreateAnchor(parent, "transition", anchor)
@@ -268,11 +276,11 @@ pub fun Transition(cond: () -> Bool, enterClass: String, leaveClass: String, dur
 		}
 		st.branchScope.Dispose()
 
-		reactivity.OnCleanup(() => { DisposeTransitionBranch(st) })
+		reactivity.OnCleanup { => DisposeTransitionBranch(st) }
 
-		_ = reactivity.Effect(() => {
+		_ = reactivity.Effect { =>
 			let next = cond()
-			reactivity.Untrack(() => {
+			reactivity.Untrack { =>
 				if next {
 					if st.mounted {
 						if st.leaving {
@@ -287,34 +295,36 @@ pub fun Transition(cond: () -> Bool, enterClass: String, leaveClass: String, dur
 					st.branchScope = childScope
 					st.hasScope = true
 					let view = childScope.Run(render)
-					let mounted = childScope.Run(() => view.MountInto(parent, endAnchor))
+					let mounted = childScope.Run(=> view.MountInto(parent, endAnchor))
 					st.branchNodes = mounted
 					st.mounted = true
 					st.leaving = false
 					ApplyClassToElements(st.branchNodes, leaveClass, false)
 					ApplyClassToElements(st.branchNodes, enterClass, true)
 				} else {
-					if !st.mounted || st.leaving { return }
+					if !st.mounted || st.leaving {
+						return
+					}
 					st.leaving = true
 					ApplyClassToElements(st.branchNodes, enterClass, false)
 					ApplyClassToElements(st.branchNodes, leaveClass, true)
 					if durationMs <= 0i32 {
 						DisposeTransitionBranch(st)
 					} else {
-						st.leaveTimer = window.SetTimeout(durationMs, () => {
+						st.leaveTimer = window.SetTimeout(durationMs) { =>
 							st.leaveTimer = window.TimerId.Invalid()
 							if st.leaving {
 								DisposeTransitionBranch(st)
 							}
-						})
+						}
 					}
 				}
-			})
-		})
+			}
+		}
 
 		AdvancePastHydrateNode(parent, endAnchor)
 
-		var out = List[dom.NodeId].New()
+		let out = List[dom.NodeId].New()
 		out.Push(endAnchor)
 		out
 	})
@@ -341,15 +351,17 @@ pub fun Portal(target: dom.NodeId, render: () -> View) -> View {
 		InsertNode(parent, placeholder, anchor)
 
 		let portalScope = NewChildScope(ownerScope)
-		let mounted = reactivity.Untrack(() => {
+		let mounted = reactivity.Untrack { =>
 			let view = portalScope.Run(render)
-			portalScope.Run(() => view.MountInto(target, dom.NodeId.Invalid()))
-		})
+			portalScope.Run(=> view.MountInto(target, dom.NodeId.Invalid()))
+		}
 
 		let st = box PortalState{ disposed: false; portalScope: portalScope; nodes: mounted }
 
-		reactivity.OnCleanup(() => {
-			if st.disposed { return }
+		reactivity.OnCleanup { =>
+			if st.disposed {
+				return
+			}
 			st.disposed = true
 			st.portalScope.Dispose()
 			for i in 0..st.nodes.Len() {
@@ -358,9 +370,9 @@ pub fun Portal(target: dom.NodeId, render: () -> View) -> View {
 				}
 			}
 			st.nodes.Clear()
-		})
+		}
 
-		var out = List[dom.NodeId].New()
+		let out = List[dom.NodeId].New()
 		out.Push(placeholder)
 		out
 	})
@@ -393,7 +405,12 @@ fun DisposeResourceBranch(st: ^ResourceViewState) {
 /// Declaratively renders a `reactivity.Resource[T]` across its `Pending`, `Failed`,
 /// and `Ready` states, anchored by a Comment node. Automatically disposes the previous
 /// branch `Scope` on state transitions (zero Effect/listener leaks).
-pub fun ResourceView[T](resource: reactivity.Resource[T], loading: () -> View, error: (String) -> View, ready: (T) -> View) -> View {
+pub fun ResourceView[T](
+	resource: reactivity.Resource[T],
+	loading: () -> View,
+	error: (String) -> View,
+	ready: (T) -> View,
+) -> View {
 	View.New((parent: dom.NodeId, anchor: dom.NodeId) => {
 		let ownerScope = reactivity.CurrentScope()
 		let endAnchor = dom.CreateComment("resource")
@@ -407,9 +424,9 @@ pub fun ResourceView[T](resource: reactivity.Resource[T], loading: () -> View, e
 		}
 		st.branchScope.Dispose()
 
-		reactivity.OnCleanup(() => { DisposeResourceBranch(st) })
+		reactivity.OnCleanup { => DisposeResourceBranch(st) }
 
-		_ = reactivity.Effect(() => {
+		_ = reactivity.Effect { =>
 			let curState = resource.State()
 			var nextKind = 1
 			match curState {
@@ -423,35 +440,41 @@ pub fun ResourceView[T](resource: reactivity.Resource[T], loading: () -> View, e
 					nextKind = 3
 				}
 			}
-			// Avoid tearing down loading UI on redundant Pending -> Pending notifications.
-			if st.lastKind == 1 && nextKind == 1 { return }
-
-			reactivity.Untrack(() => {
+			if st.lastKind == 1 && nextKind == 1 {
+				// Avoid tearing down loading UI on redundant Pending -> Pending notifications.
+				return
+			}
+			reactivity.Untrack { =>
 				DisposeResourceBranch(st)
 				st.lastKind = nextKind
 				let childScope = NewChildScope(ownerScope)
 				st.branchScope = childScope
 				st.hasScope = true
-				let view = childScope.Run(() => {
+				let view = childScope.Run { =>
 					match curState {
 						.Pending => loading()
 						.Ready(val) => ready(val)
 						.Failed(err) => error(err)
 					}
-				})
-				let mounted = childScope.Run(() => view.MountInto(parent, endAnchor))
+				}
+				let mounted = childScope.Run(=> view.MountInto(parent, endAnchor))
 				st.branchNodes = mounted
-			})
-		})
+			}
+		}
 
-		var out = List[dom.NodeId].New()
+		let out = List[dom.NodeId].New()
 		out.Push(endAnchor)
 		out
 	})
 }
 
 /// Suspense-style alias for `ResourceView`.
-pub fun Suspense[T](resource: reactivity.Resource[T], fallback: () -> View, error: (String) -> View, render: (T) -> View) -> View {
+pub fun Suspense[T](
+	resource: reactivity.Resource[T],
+	fallback: () -> View,
+	error: (String) -> View,
+	render: (T) -> View,
+) -> View {
 	ResourceView(resource, fallback, error, render)
 }
 
@@ -509,14 +532,16 @@ struct ForState[T] {
 /// Longest Increasing Subsequence (ignoring entries with value < 0).
 fun ComputeLisMask(seq: List[I64]) -> List[Bool] {
 	let n = seq.Len()
-	var mask = List[Bool].New()
+	let mask = List[Bool].New()
 	for _ in 0..n {
 		mask.Push(false)
 	}
-	if n == 0 { return mask }
+	if n == 0 {
+		return mask
+	}
 
-	var tails = List[I64].New()
-	var prev = List[I64].New()
+	let tails = List[I64].New()
+	let prev = List[I64].New()
 	for _ in 0..n {
 		prev.Push(-1)
 	}
@@ -526,7 +551,9 @@ fun ComputeLisMask(seq: List[I64]) -> List[Bool] {
 		if let .Some(v) = seq.Get(i) {
 			val = v
 		}
-		if val < 0 { continue }
+		if val < 0 {
+			continue
+		}
 		var lo = 0
 		var hi = tails.Len()
 		for lo < hi {
@@ -577,14 +604,18 @@ fun ComputeLisMask(seq: List[I64]) -> List[Bool] {
 /// Checks whether `nodes` are already positioned contiguously immediately before `nextAnchor`.
 fun IsAlreadyBefore(nodes: List[dom.NodeId], nextAnchor: dom.NodeId) -> Bool {
 	let count = nodes.Len()
-	if count == 0 { return true }
+	if count == 0 {
+		return true
+	}
 	var expectedNext = nextAnchor
 	var idx = count - 1
 	for idx >= 0 {
 		if let .Some(n) = nodes.Get(idx) {
 			match dom.NextSibling(n) {
 				.Some(sib) => {
-					if sib != expectedNext { return false }
+					if sib != expectedNext {
+						return false
+					}
 				}
 				.None => {
 					return false
@@ -612,7 +643,7 @@ pub fun For[T](items: () -> List[T], keyFn: (T) -> String, render: (T) -> View) 
 		let st = box ForState[T]{ entries: List[^KeyedEntry[T]].New() }
 		let counters = KeyedCounters()
 
-		reactivity.OnCleanup(() => {
+		reactivity.OnCleanup { =>
 			for i in 0..st.entries.Len() {
 				if let .Some(entry) = st.entries.Get(i) {
 					entry.scope.Dispose()
@@ -625,11 +656,11 @@ pub fun For[T](items: () -> List[T], keyFn: (T) -> String, render: (T) -> View) 
 				}
 			}
 			st.entries.Clear()
-		})
+		}
 
-		_ = reactivity.Effect(() => {
+		_ = reactivity.Effect { =>
 			let nextItems = items()
-			reactivity.Untrack(() => {
+			reactivity.Untrack { =>
 				var oldMap = Map[String, ^KeyedEntry[T]].New()
 				for i in 0..st.entries.Len() {
 					if let .Some(old) = st.entries.Get(i) {
@@ -639,11 +670,10 @@ pub fun For[T](items: () -> List[T], keyFn: (T) -> String, render: (T) -> View) 
 						oldMap.Set(old.key, old)
 					}
 				}
-
 				var newEntries = List[^KeyedEntry[T]].New()
 				var oldIndices = List[I64].New()
-
 				for i in 0..nextItems.Len() {
+
 					if let .Some(item) = nextItems.Get(i) {
 						let k = keyFn(item)
 						var reused = false
@@ -658,7 +688,7 @@ pub fun For[T](items: () -> List[T], keyFn: (T) -> String, render: (T) -> View) 
 						}
 						if !reused {
 							let itemScope = NewChildScope(ownerScope)
-							let view = itemScope.Run(() => render(item))
+							let view = itemScope.Run(=> render(item))
 							let created = box KeyedEntry[T]{
 								key: k
 								scope: itemScope
@@ -673,9 +703,9 @@ pub fun For[T](items: () -> List[T], keyFn: (T) -> String, render: (T) -> View) 
 						}
 					}
 				}
-
-				// 1. Dispose and remove all entries not present in the new list.
 				for i in 0..st.entries.Len() {
+
+					// 1. Dispose and remove all entries not present in the new list.
 					if let .Some(old) = st.entries.Get(i) {
 						if !old.kept {
 							old.scope.Dispose()
@@ -689,18 +719,18 @@ pub fun For[T](items: () -> List[T], keyFn: (T) -> String, render: (T) -> View) 
 						}
 					}
 				}
-
-				// 2. Compute LIS of kept old indices to minimize DOM moves.
 				let lisMask = ComputeLisMask(oldIndices)
-
-				// 3. Backward pass: mount new entries and move only non-LIS entries.
 				var nextAnchor = endAnchor
 				var idx = newEntries.Len() - 1
 				for idx >= 0 {
+
+					// 2. Compute LIS of kept old indices to minimize DOM moves.
+
+					// 3. Backward pass: mount new entries and move only non-LIS entries.
 					if let .Some(entry) = newEntries.Get(idx) {
 						if entry.isNew {
 							if let .Some(view) = entry.pendingView {
-								let mounted = entry.scope.Run(() => view.MountInto(parent, nextAnchor))
+								let mounted = entry.scope.Run(=> view.MountInto(parent, nextAnchor))
 								entry.nodes = mounted
 								counters.mounted += mounted.Len()
 								entry.pendingView = .None
@@ -728,14 +758,13 @@ pub fun For[T](items: () -> List[T], keyFn: (T) -> String, render: (T) -> View) 
 					}
 					idx -= 1
 				}
-
 				st.entries = newEntries
-			})
-		})
+			}
+		}
 
 		AdvancePastHydrateNode(parent, endAnchor)
 
-		var out = List[dom.NodeId].New()
+		let out = List[dom.NodeId].New()
 		out.Push(endAnchor)
 		out
 	})
@@ -752,33 +781,42 @@ pub fun ForReactive[T](items: () -> List[T], keyFn: (T) -> String, render: (reac
 }
 
 /// Like ForReactive, but skip notifying a retained row when equal(old, new).
-pub fun ForReactiveBy[T](items: () -> List[T], keyFn: (T) -> String, equal: (T, T) -> Bool, render: (reactivity.Signal[T]) -> View) -> View {
+pub fun ForReactiveBy[T](
+	items: () -> List[T],
+	keyFn: (T) -> String,
+	equal: (T, T) -> Bool,
+	render: (reactivity.Signal[T]) -> View,
+) -> View {
 	View.New((parent: dom.NodeId, anchor: dom.NodeId) => {
 		let signals = box SignalMapState[T]{ entries: Map[String, reactivity.Signal[T]].New() }
-		let inner = For[T](() => {
-			let list = items()
-			reactivity.Untrack(() => {
-				for i in 0..list.Len() {
-					if let .Some(item) = list.Get(i) {
-						let k = keyFn(item)
-						if let .Some(sig) = signals.entries.Get(k) {
-							if !equal(sig.Peek(), item) {
-								sig.Set(item)
+		let inner = For[T](
+			=> {
+				let list = items()
+				reactivity.Untrack { =>
+					for i in 0..list.Len() {
+						if let .Some(item) = list.Get(i) {
+							let k = keyFn(item)
+							if let .Some(sig) = signals.entries.Get(k) {
+								if !equal(sig.Peek(), item) {
+									sig.Set(item)
+								}
 							}
 						}
 					}
 				}
-			})
-			list
-		}, keyFn, (item: T) => {
-			let k = keyFn(item)
-			let sig = reactivity.Signal.New(item)
-			signals.entries.Set(k, sig)
-			reactivity.OnCleanup(() => {
-				_ = signals.entries.Delete(k)
-			})
-			render(sig)
-		})
+				list
+			},
+			keyFn,
+			(item: T) => {
+				let k = keyFn(item)
+				let sig = reactivity.Signal.New(item)
+				signals.entries.Set(k, sig)
+				reactivity.OnCleanup { =>
+					_ = signals.entries.Delete(k)
+				}
+				render(sig)
+			},
+		)
 		inner.MountInto(parent, anchor)
 	})
 }

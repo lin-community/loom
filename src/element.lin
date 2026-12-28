@@ -68,7 +68,7 @@ def El {
 			} else {
 				InsertNode(parent, node, anchor)
 			}
-			var out = List[dom.NodeId].New()
+			let out = List[dom.NodeId].New()
 			out.Push(node)
 			out
 		})
@@ -130,12 +130,12 @@ def El {
 
 	pub fun DynAttr(self, name: String, fn: () -> ?String) -> El {
 		self.inner.ops.Push((node: dom.NodeId) => {
-			_ = reactivity.Effect(() => {
+			_ = reactivity.Effect { =>
 				match fn() {
 					.Some(v) => dom.SetAttr(node, name, v)
 					.None => dom.RemoveAttr(node, name)
 				}
-			})
+			}
 		})
 		self
 	}
@@ -144,7 +144,7 @@ def El {
 
 	pub fun DynAttrStr(self, name: String, fn: () -> String) -> El {
 		self.inner.ops.Push((node: dom.NodeId) => {
-			_ = reactivity.Effect(() => { dom.SetAttr(node, name, fn()) })
+			_ = reactivity.Effect { => dom.SetAttr(node, name, fn()) }
 		})
 		self
 	}
@@ -200,7 +200,7 @@ def El {
 
 	pub fun DynClass(self, name: String, cond: () -> Bool) -> El {
 		self.inner.ops.Push((node: dom.NodeId) => {
-			_ = reactivity.Effect(() => { dom.ToggleClass(node, name, cond()) })
+			_ = reactivity.Effect { => dom.ToggleClass(node, name, cond()) }
 		})
 		self
 	}
@@ -216,14 +216,14 @@ def El {
 
 	pub fun DynStyle(self, prop: String, fn: () -> String) -> El {
 		self.inner.ops.Push((node: dom.NodeId) => {
-			_ = reactivity.Effect(() => {
+			_ = reactivity.Effect { =>
 				let v = fn()
 				if v == "" {
 					dom.RemoveStyle(node, prop)
 				} else {
 					dom.SetStyle(node, prop, v)
 				}
-			})
+			}
 		})
 		self
 	}
@@ -239,7 +239,7 @@ def El {
 
 	pub fun DynValue(self, fn: () -> String) -> El {
 		self.inner.ops.Push((node: dom.NodeId) => {
-			_ = reactivity.Effect(() => { dom.SetValue(node, fn()) })
+			_ = reactivity.Effect { => dom.SetValue(node, fn()) }
 		})
 		self
 	}
@@ -255,7 +255,7 @@ def El {
 
 	pub fun DynChecked(self, fn: () -> Bool) -> El {
 		self.inner.ops.Push((node: dom.NodeId) => {
-			_ = reactivity.Effect(() => { dom.SetChecked(node, fn()) })
+			_ = reactivity.Effect { => dom.SetChecked(node, fn()) }
 		})
 		self
 	}
@@ -271,7 +271,7 @@ def El {
 
 	pub fun DynDisabled(self, fn: () -> Bool) -> El {
 		self.inner.ops.Push((node: dom.NodeId) => {
-			_ = reactivity.Effect(() => { dom.SetDisabled(node, fn()) })
+			_ = reactivity.Effect { => dom.SetDisabled(node, fn()) }
 		})
 		self
 	}
@@ -281,17 +281,23 @@ def El {
 	pub fun On(self, eventType: String, handler: (dom.Event) -> Unit) -> El {
 		self.inner.ops.Push((node: dom.NodeId) => {
 			let evId = dom.Listen(node, eventType, handler)
-			reactivity.OnCleanup(() => dom.Unlisten(evId))
+			reactivity.OnCleanup(=> dom.Unlisten(evId))
 		})
 		self
 	}
 
 	/// Registers a DOM event listener with `preventDefault` and `stopPropagation` options,
 	/// automatically cleaned up when the enclosing `Scope` disposes.
-	pub fun OnWithOptions(self, eventType: String, preventDefault: Bool, stopPropagation: Bool, handler: (dom.Event) -> Unit) -> El {
+	pub fun OnWithOptions(
+		self,
+		eventType: String,
+		preventDefault: Bool,
+		stopPropagation: Bool,
+		handler: (dom.Event) -> Unit,
+	) -> El {
 		self.inner.ops.Push((node: dom.NodeId) => {
 			let evId = dom.ListenWithOptions(node, eventType, preventDefault, stopPropagation, handler)
-			reactivity.OnCleanup(() => dom.Unlisten(evId))
+			reactivity.OnCleanup(=> dom.Unlisten(evId))
 		})
 		self
 	}
@@ -342,18 +348,18 @@ def El {
 
 	pub fun ModelValue(self, sig: reactivity.Signal[String]) -> El {
 		self.inner.ops.Push((node: dom.NodeId) => {
-			_ = reactivity.Effect(() => {
+			_ = reactivity.Effect { =>
 				let v = sig.Get()
 				if dom.GetValue(node) != v {
 					dom.SetValue(node, v)
 				}
-			})
+			}
 			let evId = dom.Listen(node, "input", (ev: dom.Event) => {
 				if sig.Peek() != ev.value {
 					sig.Set(ev.value)
 				}
 			})
-			reactivity.OnCleanup(() => dom.Unlisten(evId))
+			reactivity.OnCleanup(=> dom.Unlisten(evId))
 		})
 		self
 	}
@@ -362,18 +368,18 @@ def El {
 
 	pub fun ModelChecked(self, sig: reactivity.Signal[Bool]) -> El {
 		self.inner.ops.Push((node: dom.NodeId) => {
-			_ = reactivity.Effect(() => {
+			_ = reactivity.Effect { =>
 				let c = sig.Get()
 				if dom.GetChecked(node) != c {
 					dom.SetChecked(node, c)
 				}
-			})
+			}
 			let evId = dom.Listen(node, "change", (ev: dom.Event) => {
 				if sig.Peek() != ev.checked {
 					sig.Set(ev.checked)
 				}
 			})
-			reactivity.OnCleanup(() => dom.Unlisten(evId))
+			reactivity.OnCleanup(=> dom.Unlisten(evId))
 		})
 		self
 	}

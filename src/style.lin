@@ -72,7 +72,7 @@ pub fun ReleaseStyle(id: String) {
 /// automatically releases its reference when the currently active `reactivity.Scope` disposes.
 pub fun InjectScopedStyle(id: String, css: String) {
 	InjectStyle(id, css)
-	reactivity.OnCleanup(() => ReleaseStyle(id))
+	reactivity.OnCleanup(=> ReleaseStyle(id))
 }
 
 /// Immediately removes the injected `<style>` element for `id` regardless of reference count.

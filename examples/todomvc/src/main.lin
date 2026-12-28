@@ -41,8 +41,12 @@ pub struct TodoApp {
 
 fun FilterModeFromPath(path: String) -> String {
 	let norm = loom.NormalizeRoutePath(path)
-	if norm == "/active" { return "active" }
-	if norm == "/completed" { return "completed" }
+	if norm == "/active" {
+		return "active"
+	}
+	if norm == "/completed" {
+		return "completed"
+	}
 	"all"
 }
 
@@ -55,9 +59,9 @@ pub fun CreateTodoApp() -> TodoApp {
 	let router = loom.CreateHashRouter()
 	let counter = box IdCounter{ next: 1 }
 
-	let totalCount = reactivity.Computed.New(() => items.Get().Len())
+	let totalCount = reactivity.Computed.New(=> items.Get().Len())
 
-	let activeCount = reactivity.Computed.New(() => {
+	let activeCount = reactivity.Computed.New { =>
 		let list = items.Get()
 		var n = 0
 		for i in 0..list.Len() {
@@ -68,9 +72,9 @@ pub fun CreateTodoApp() -> TodoApp {
 			}
 		}
 		n
-	})
+	}
 
-	let completedCount = reactivity.Computed.New(() => {
+	let completedCount = reactivity.Computed.New { =>
 		let list = items.Get()
 		var n = 0
 		for i in 0..list.Len() {
@@ -81,16 +85,16 @@ pub fun CreateTodoApp() -> TodoApp {
 			}
 		}
 		n
-	})
+	}
 
-	let filterMode = reactivity.Computed.New(() => FilterModeFromPath(router.Path()))
+	let filterMode = reactivity.Computed.New(=> FilterModeFromPath(router.Path()))
 
-	let allCompleted = reactivity.Computed.New(() => {
+	let allCompleted = reactivity.Computed.New { =>
 		let total = totalCount.Get()
 		total > 0 && activeCount.Get() == 0
-	})
+	}
 
-	let visibleItems = reactivity.Computed.New(() => {
+	let visibleItems = reactivity.Computed.New { =>
 		let list = items.Get()
 		let mode = filterMode.Get()
 		let desc = sortDesc.Get()
@@ -120,7 +124,7 @@ pub fun CreateTodoApp() -> TodoApp {
 			return rev
 		}
 		filtered
-	})
+	}
 
 	TodoApp{
 		items: items
@@ -142,10 +146,12 @@ pub fun CreateTodoApp() -> TodoApp {
 def TodoApp {
 	pub fun AddTodo(self, rawTitle: String) -> I64 {
 		let title = rawTitle.Trim()
-		if title == "" { return 0 }
+		if title == "" {
+			return 0
+		}
 		let id = self.counter.next
 		self.counter.next += 1
-		reactivity.Batch(() => {
+		reactivity.Batch { =>
 			self.items.Update((prev: List[TodoItem]) => {
 				var next = List[TodoItem].New()
 				for i in 0..prev.Len() {
@@ -157,7 +163,7 @@ def TodoApp {
 				next
 			})
 			self.draft.Set("")
-		})
+		}
 		id
 	}
 
@@ -211,15 +217,15 @@ def TodoApp {
 	}
 
 	pub fun StartEdit(self, id: I64, currentTitle: String) {
-		reactivity.Batch(() => {
+		reactivity.Batch { =>
 			self.editingId.Set(id)
 			self.editDraft.Set(currentTitle)
-		})
+		}
 	}
 
 	pub fun CommitEdit(self, id: I64) {
 		let trimmed = self.editDraft.Peek().Trim()
-		reactivity.Batch(() => {
+		reactivity.Batch { =>
 			if trimmed == "" {
 				self.DeleteTodo(id)
 			} else {
@@ -239,18 +245,18 @@ def TodoApp {
 			}
 			self.editingId.Set(0)
 			self.editDraft.Set("")
-		})
+		}
 	}
 
 	pub fun CancelEdit(self) {
-		reactivity.Batch(() => {
+		reactivity.Batch { =>
 			self.editingId.Set(0)
 			self.editDraft.Set("")
-		})
+		}
 	}
 
 	pub fun DeleteTodo(self, id: I64) {
-		reactivity.Batch(() => {
+		reactivity.Batch { =>
 			self.items.Update((prev: List[TodoItem]) => {
 				var next = List[TodoItem].New()
 				for i in 0..prev.Len() {
@@ -266,7 +272,7 @@ def TodoApp {
 				self.editingId.Set(0)
 				self.editDraft.Set("")
 			}
-		})
+		}
 	}
 
 	pub fun ClearCompleted(self) {
@@ -289,19 +295,19 @@ def TodoApp {
 }
 
 pub fun MountTodoApp(container: dom.NodeId) -> loom.MountHandle {
-	loom.Mount(container, () => {
+	loom.Mount(container) { =>
 		let app = CreateTodoApp()
 		RenderTodoView(app)
-	})
+	}
 }
 
 pub fun RenderTodoSsr() -> String {
-	loom.RenderToString(() => {
+	loom.RenderToString { =>
 		let app = CreateTodoApp()
 		_ = app.AddTodo("Learn Lin")
 		_ = app.AddTodo("Build with Loom")
 		RenderTodoView(app)
-	})
+	}
 }
 
 @Export("Mount")

@@ -62,7 +62,9 @@ pub fun HasContext[T](ctx: Context[T]) -> Bool {
 				return false
 			}
 			.Some(scope) => {
-				if scope.contexts.Has(ctx.id) { return true }
+				if scope.contexts.Has(ctx.id) {
+					return true
+				}
 				cur = scope.parent
 			}
 		}

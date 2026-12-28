@@ -58,7 +58,7 @@ pub fun Text(text: String) -> View {
 			node = dom.CreateText(text)
 			InsertNode(parent, node, anchor)
 		}
-		var out = List[dom.NodeId].New()
+		let out = List[dom.NodeId].New()
 		out.Push(node)
 		out
 	})
@@ -74,13 +74,13 @@ pub fun DynText(fn: () -> String) -> View {
 			node = dom.CreateText("")
 			InsertNode(parent, node, anchor)
 		}
-		_ = reactivity.Effect(() => {
+		_ = reactivity.Effect { =>
 			let next = fn()
 			if dom.GetText(node) != next {
 				dom.SetText(node, next)
 			}
-		})
-		var out = List[dom.NodeId].New()
+		}
+		let out = List[dom.NodeId].New()
 		out.Push(node)
 		out
 	})
@@ -92,7 +92,7 @@ pub fun RawNode(node: dom.NodeId) -> View {
 	View.New((parent: dom.NodeId, anchor: dom.NodeId) => {
 		dom.PreserveTree(node, true)
 		InsertNode(parent, node, anchor)
-		var out = List[dom.NodeId].New()
+		let out = List[dom.NodeId].New()
 		out.Push(node)
 		out
 	})
@@ -101,7 +101,7 @@ pub fun RawNode(node: dom.NodeId) -> View {
 /// Groups multiple child views without introducing an extra wrapper element.
 pub fun Fragment(views: List[View]) -> View {
 	View.New((parent: dom.NodeId, anchor: dom.NodeId) => {
-		var out = List[dom.NodeId].New()
+		let out = List[dom.NodeId].New()
 		for i in 0..views.Len() {
 			if let .Some(v) = views.Get(i) {
 				let mounted = v.MountInto(parent, anchor)

@@ -16,7 +16,7 @@ def[T] Computed[T] {
 	pub fun New(fn: () -> T) -> Computed[T] {
 		let node = NewGraphNode(.Computed, .Dirty)
 		let data = box ComputedData[T]{ node: node; computeFn: fn; value: .None }
-		node.recompute = .Some(() => {
+		node.recompute = .Some(=> {
 			let rt = GetRuntime()
 			node.computing = true
 			ClearDeps(node)

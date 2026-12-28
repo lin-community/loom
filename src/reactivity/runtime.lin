@@ -117,7 +117,9 @@ fun NewGraphNode(kind: NodeKind, initialState: NodeState) -> ^GraphNode {
 fun HasNodeById(list: List[^GraphNode], targetId: I64) -> Bool {
 	for i in 0..list.Len() {
 		if let .Some(n) = list.Get(i) {
-			if n.id == targetId { return true }
+			if n.id == targetId {
+				return true
+			}
 		}
 	}
 	false
@@ -134,7 +136,9 @@ fun RemoveNodeById(var list: List[^GraphNode], targetId: I64) {
 			}
 		}
 	}
-	if idx < 0 { return }
+	if idx < 0 {
+		return
+	}
 	var i = idx
 	for i + 1 < len {
 		if let .Some(next) = list.Get(i + 1) {
@@ -156,7 +160,9 @@ fun RemoveScopeById(var list: List[^ScopeNode], targetId: I64) {
 			}
 		}
 	}
-	if idx < 0 { return }
+	if idx < 0 {
+		return
+	}
 	var i = idx
 	for i + 1 < len {
 		if let .Some(next) = list.Get(i + 1) {
@@ -170,8 +176,12 @@ fun RemoveScopeById(var list: List[^ScopeNode], targetId: I64) {
 fun TrackDep(source: ^GraphNode) {
 	let rt = GetRuntime()
 	if let .Some(sub) = rt.activeSub {
-		if sub.disposed { return }
-		if HasNodeById(sub.deps, source.id) { return }
+		if sub.disposed {
+			return
+		}
+		if HasNodeById(sub.deps, source.id) {
+			return
+		}
 		sub.deps.Push(source)
 		sub.depVersions.Push(source.version)
 		source.subs.Push(sub)
@@ -189,7 +199,9 @@ fun ClearDeps(sub: ^GraphNode) {
 }
 
 fun EnqueueEffect(rt: ^Runtime, eff: ^GraphNode) {
-	if eff.disposed || eff.computing || eff.queued { return }
+	if eff.disposed || eff.computing || eff.queued {
+		return
+	}
 	eff.queued = true
 	rt.pendingEffects.Push(eff)
 }
@@ -197,7 +209,9 @@ fun EnqueueEffect(rt: ^Runtime, eff: ^GraphNode) {
 fun PropagateCheck(rt: ^Runtime, node: ^GraphNode) {
 	for i in 0..node.subs.Len() {
 		if let .Some(sub) = node.subs.Get(i) {
-			if sub.disposed { continue }
+			if sub.disposed {
+				continue
+			}
 			match sub.kind {
 				.Signal => {}
 				.Computed => {
@@ -221,7 +235,9 @@ fun PropagateDirty(source: ^GraphNode) {
 	let rt = GetRuntime()
 	for i in 0..source.subs.Len() {
 		if let .Some(sub) = source.subs.Get(i) {
-			if sub.disposed { continue }
+			if sub.disposed {
+				continue
+			}
 			match sub.kind {
 				.Signal => {}
 				.Computed => {
@@ -244,11 +260,15 @@ fun PropagateDirty(source: ^GraphNode) {
 }
 
 fun EnsureUpdated(node: ^GraphNode) {
-	if node.kind != .Computed { return }
+	if node.kind != .Computed {
+		return
+	}
 	if node.computing {
 		panic "loom.reactivity: circular dependency detected in Computed"
 	}
-	if node.state == .Clean { return }
+	if node.state == .Clean {
+		return
+	}
 	if node.state == .Check {
 		var dirty = false
 		for i in 0..node.deps.Len() {
@@ -285,15 +305,23 @@ fun EnsureUpdated(node: ^GraphNode) {
 }
 
 fun EffectNeedsUpdate(eff: ^GraphNode) -> Bool {
-	if eff.disposed { return false }
-	if eff.state == .Dirty { return true }
-	if eff.state == .Clean { return false }
+	if eff.disposed {
+		return false
+	}
+	if eff.state == .Dirty {
+		return true
+	}
+	if eff.state == .Clean {
+		return false
+	}
 	for i in 0..eff.deps.Len() {
 		if let .Some(dep) = eff.deps.Get(i) {
 			EnsureUpdated(dep)
 			match eff.depVersions.Get(i) {
 				.Some(ver) => {
-					if dep.version != ver { return true }
+					if dep.version != ver {
+						return true
+					}
 				}
 				.None => {
 					return true
@@ -307,7 +335,9 @@ fun EffectNeedsUpdate(eff: ^GraphNode) -> Bool {
 
 fun FlushEffects() {
 	let rt = GetRuntime()
-	if rt.flushing { return }
+	if rt.flushing {
+		return
+	}
 	rt.flushing = true
 	defer {
 		rt.flushing = false
@@ -404,9 +434,9 @@ pub fun OnAfterFlush(cb: () -> Unit) {
 	let rt = GetRuntime()
 	let id = NextId()
 	rt.afterFlush.Set(id, box CleanupEntry{ cb: cb })
-	OnCleanup(() => {
+	OnCleanup { =>
 		_ = rt.afterFlush.Delete(id)
-	})
+	}
 }
 
 /// Returns the number of currently active (non-disposed) user scopes.

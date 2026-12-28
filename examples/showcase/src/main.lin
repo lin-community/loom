@@ -38,13 +38,19 @@ pub fun CreateShowcaseApp() -> ShowcaseApp {
 	// Phase 3: Navigation guard redirecting /admin -> /login?from=admin and blocking /blocked
 	_ = router.BeforeEach((to: String, from: String) => {
 		_ = from
-		if to == "/admin" { return .Some("/login?from=admin") }
-		if to == "/blocked" { return .Some("") }
+		if to == "/admin" {
+			return .Some("/login?from=admin")
+		}
+		if to == "/blocked" {
+			return .Some("")
+		}
 		.None
 	})
 
 	// Phase 3: Sync document.title reactively with current route path
-	_ = reactivity.Effect(() => { window.SetTitle("Loom: ${router.Path()}") })
+	_ = reactivity.Effect { =>
+		window.SetTitle("Loom: ${router.Path()}")
+	}
 
 	ShowcaseApp{
 		themeCtx: themeCtx
@@ -60,70 +66,100 @@ pub fun CreateShowcaseApp() -> ShowcaseApp {
 
 fun RenderNestedThemeBadge(ctx: reactivity.Context[reactivity.Signal[String]]) -> loom.View {
 	let overrideScope = reactivity.Scope.New()
-	overrideScope.Run(() => {
+	overrideScope.Run { =>
 		let nestedSig = reactivity.Signal.New("accent")
 		reactivity.Provide(ctx, nestedSig)
 		let current = reactivity.UseContext(ctx)
-		loom.Span().Id("nested-theme").DynText(() => "Nested: ${current.Get()}").Build()
-	})
+		loom.Span().Id("nested-theme").DynText(=> "Nested: ${current.Get()}").Build()
+	}
 }
 
 pub fun RenderHydrateWidget(count: reactivity.Signal[I64]) -> loom.View {
-	let label = loom.Span().Id("hydrate-count").DynText(() => "Hydrated: ${count.Get()}")
+	let label = loom.Span().Id("hydrate-count").DynText(=> "Hydrated: ${count.Get()}")
 
-	let incBtn = loom.Button().Id("hydrate-inc").Type("button").Text("+1").OnClick((ev: dom.Event) => {
-		_ = ev
-		count.Update((c: I64) => c + 1)
-	})
+	let incBtn = loom.Button()
+		.Id("hydrate-inc")
+		.Type("button")
+		.Text("+1")
+		.OnClick((ev: dom.Event) => {
+			_ = ev
+			count.Update((c: I64) => c + 1)
+		})
 
 	loom.Div().Id("hydrate-widget").ChildEl(label).ChildEl(incBtn).Build()
 }
 
 fun NavButton(id: String, label: String, onClick: () -> Unit) -> loom.El {
-	loom.Button().Id(id).Type("button").Text(label).OnClick((ev: dom.Event) => {
-		_ = ev
-		onClick()
-	})
+	loom.Button()
+		.Id(id)
+		.Type("button")
+		.Text(label)
+		.OnClick((ev: dom.Event) => {
+			_ = ev
+			onClick()
+		})
 }
 
 fun RenderHomePanel(app: ShowcaseApp) -> loom.View {
 	let outerTheme = reactivity.UseContext(app.themeCtx)
-	let outerLabel = loom.P().Id("outer-theme").DynText(() => "Outer: ${outerTheme.Get()}")
+	let outerLabel = loom.P().Id("outer-theme").DynText(=> "Outer: ${outerTheme.Get()}")
 
-	let resizeBox = loom.Div().Id("resize-box").Ref((n: dom.NodeId) => {
-		let obsId = dom.ObserveResize(n, (r: dom.Rect) => { app.boxWidth.Set(r.width) })
-		reactivity.OnCleanup(() => { dom.UnobserveResize(obsId) })
-	}).DynText(() => "Width: ${app.boxWidth.Get()}")
+	let resizeBox = loom.Div()
+		.Id("resize-box")
+		.Ref((n: dom.NodeId) => {
+			let obsId = dom.ObserveResize(n, (r: dom.Rect) => { app.boxWidth.Set(r.width) })
+			reactivity.OnCleanup { => dom.UnobserveResize(obsId) }
+		})
+		.DynText(=> "Width: ${app.boxWidth.Get()}")
 
-	loom.Section().Id("panel-home").ChildEl(outerLabel).Child(RenderNestedThemeBadge(app.themeCtx)).ChildEl(resizeBox).Build()
+	loom.Section()
+		.Id("panel-home")
+		.ChildEl(outerLabel)
+		.Child(RenderNestedThemeBadge(app.themeCtx))
+		.ChildEl(resizeBox)
+		.Build()
 }
 
 fun RenderPortalPanel(app: ShowcaseApp) -> loom.View {
-	let toggleBtn = loom.Button().Id("toggle-modal").Type("button").DynText(() => {
-		if app.modalOpen.Get() { return "Close Modal" }
-		"Open Modal"
-	}).OnClick((ev: dom.Event) => {
-		_ = ev
-		app.modalOpen.Update((v: Bool) => !v)
-	})
+	let toggleBtn = loom.Button()
+		.Id("toggle-modal")
+		.Type("button")
+		.DynText { =>
+			if app.modalOpen.Get() {
+				return "Close Modal"
+			}
+			"Open Modal"
+		}
+		.OnClick((ev: dom.Event) => {
+			_ = ev
+			app.modalOpen.Update((v: Bool) => !v)
+		})
 
-	let modal = loom.ShowWhen(() => app.modalOpen.Get(), () => { loom.Portal(dom.DocumentBody(), () => {
-		let portalTheme = reactivity.UseContext(app.themeCtx)
-		let themeLabel = loom.P().Id("portal-theme").DynText(() => "Portal theme: ${portalTheme.Get()}")
-		let closeBtn = NavButton("close-modal-btn", "Dismiss", () => { app.modalOpen.Set(false) })
-
-		loom.Div().Id("portal-modal").Class("modal").ChildEl(themeLabel).ChildEl(closeBtn).Build()
-	}) })
+	let modal = loom.ShowWhen(=> app.modalOpen.Get()) { =>
+		loom.Portal(dom.DocumentBody()) { =>
+			let portalTheme = reactivity.UseContext(app.themeCtx)
+			let themeLabel = loom.P()
+				.Id("portal-theme")
+				.DynText(=> "Portal theme: ${portalTheme.Get()}")
+			let closeBtn = NavButton("close-modal-btn", "Dismiss") { => app.modalOpen.Set(false) }
+			loom.Div()
+				.Id("portal-modal")
+				.Class("modal")
+				.ChildEl(themeLabel)
+				.ChildEl(closeBtn)
+				.Build()
+		}
+	}
 
 	loom.Section().Id("panel-portal").ChildEl(toggleBtn).Child(modal).Build()
 }
 
 fun RenderInteropPanel(app: ShowcaseApp) -> loom.View {
-	let callBtn = NavButton("interop-btn", "Call JS", () => {
+	let callBtn = NavButton("interop-btn", "Call JS") { =>
 		let res = interop.CallJs("greet", "Loom")
 		app.interopResult.Set(res)
-	})
-	let resultLabel = loom.P().Id("interop-result").DynText(() => app.interopResult.Get())
+	}
+	let resultLabel = loom.P().Id("interop-result").DynText(=> app.interopResult.Get())
 
 	loom.Section().Id("panel-interop").ChildEl(callBtn).ChildEl(resultLabel).Build()
 }
@@ -131,80 +167,119 @@ fun RenderInteropPanel(app: ShowcaseApp) -> loom.View {
 fun RenderFormPanel(app: ShowcaseApp) -> loom.View {
 	loom.InjectScopedStyle("form-panel-css", "#panel-form { padding: 8px; }")
 	let nameField = reactivity.CreateField("", (v: String) => {
-		if v.Trim().Len() < 3 { return .Some("Name must be at least 3 chars") }
+		if v.Trim().Len() < 3 {
+			return .Some("Name must be at least 3 chars")
+		}
 		.None
 	})
 	let form = reactivity.CreateForm()
 	form.Register(nameField)
 
-	let queryTab = loom.P().Id("query-tab").DynText(() => {
-		let tab = app.router.Query("tab") ?? "none"
-		"Tab: ${tab}"
-	})
+	let queryTab = loom.P()
+		.Id("query-tab")
+		.DynText { =>
+			let tab = app.router.Query("tab") ?? "none"
+			"Tab: ${tab}"
+		}
 	let nameInput = loom.Input().Id("form-name").Type("text").ModelValue(nameField.ValueSignal())
-	let formError = loom.P().Id("form-error").DynText(() => {
-		if !nameField.Touched() { return "" }
-		nameField.Error() ?? ""
-	})
-	let submitBtn = NavButton("form-submit", "Submit", () => {
-		_ = form.Submit(() => { app.formStatus.Set("submitted: ${nameField.Peek().Trim()}") })
-	})
-	let statusLabel = loom.P().Id("form-status").DynText(() => app.formStatus.Get())
-	let toastBtn = NavButton("toggle-toast", "Toggle Toast", () => { app.toastOpen.Update((v: Bool) => !v) })
-	let toast = loom.Transition(() => app.toastOpen.Get(), "toast-enter", "toast-leave", 60i32, () => { loom.Div().Id("toast-box").Class("toast").Text("Saved!").Build() })
+	let formError = loom.P()
+		.Id("form-error")
+		.DynText { =>
+			if !nameField.Touched() {
+				return ""
+			}
+			nameField.Error() ?? ""
+		}
+	let submitBtn = NavButton("form-submit", "Submit") { =>
+		_ = form.Submit { =>
+			app.formStatus.Set("submitted: ${nameField.Peek().Trim()}")
+		}
+	}
+	let statusLabel = loom.P().Id("form-status").DynText(=> app.formStatus.Get())
+	let toastBtn = NavButton("toggle-toast", "Toggle Toast") { => app.toastOpen.Update((v: Bool) => !v) }
+	let toast = loom.Transition(=> app.toastOpen.Get(), "toast-enter", "toast-leave", 60i32) { =>
+		loom.Div().Id("toast-box").Class("toast").Text("Saved!").Build()
+	}
 
-	loom.Section().Id("panel-form").ChildEl(queryTab).ChildEl(nameInput).ChildEl(formError).ChildEl(submitBtn).ChildEl(statusLabel).ChildEl(toastBtn).Child(toast).Build()
+	loom.Section()
+		.Id("panel-form")
+		.ChildEl(queryTab)
+		.ChildEl(nameInput)
+		.ChildEl(formError)
+		.ChildEl(submitBtn)
+		.ChildEl(statusLabel)
+		.ChildEl(toastBtn)
+		.Child(toast)
+		.Build()
 }
 
 fun RenderLoginPanel(app: ShowcaseApp) -> loom.View {
-	let loginFrom = loom.P().Id("login-from").DynText(() => {
-		let from = app.router.Query("from") ?? "direct"
-		"Redirected from: ${from}"
-	})
+	let loginFrom = loom.P()
+		.Id("login-from")
+		.DynText { =>
+			let from = app.router.Query("from") ?? "direct"
+			"Redirected from: ${from}"
+		}
 
 	loom.Section().Id("panel-login").ChildEl(loginFrom).Build()
 }
 
 fun RenderFallbackPanel(app: ShowcaseApp) -> loom.View {
-	let fallbackMsg = loom.P().Id("fallback-msg").DynText(() => "Unknown route: ${app.router.Path()}")
+	let fallbackMsg = loom.P().Id("fallback-msg").DynText(=> "Unknown route: ${app.router.Path()}")
 
 	loom.Section().Id("panel-fallback").ChildEl(fallbackMsg).Build()
 }
 
 fun RenderHeader(app: ShowcaseApp) -> loom.El {
-	let nav = loom.Nav().ChildEl(NavButton("nav-home", "Home", () => { app.router.Navigate("/") })).ChildEl(NavButton("nav-portal", "Portal", () => { app.router.Navigate("/portal") })).ChildEl(NavButton("nav-interop", "Interop", () => { app.router.Navigate("/interop") })).ChildEl(NavButton("nav-form", "Form", () => { app.router.Navigate("/form?tab=profile") })).ChildEl(NavButton("nav-admin", "Admin", () => { app.router.Navigate("/admin") })).ChildEl(NavButton("theme-toggle", "Toggle Theme", () => { app.theme.Update((t: String) => {
-		if t == "light" { return "dark" }
-		"light"
-	}) }))
+	let nav = loom.Nav()
+		.ChildEl(NavButton("nav-home", "Home") { => app.router.Navigate("/") })
+		.ChildEl(NavButton("nav-portal", "Portal") { => app.router.Navigate("/portal") })
+		.ChildEl(NavButton("nav-interop", "Interop") { => app.router.Navigate("/interop") })
+		.ChildEl(NavButton("nav-form", "Form") { => app.router.Navigate("/form?tab=profile") })
+		.ChildEl(NavButton("nav-admin", "Admin") { => app.router.Navigate("/admin") })
+		.ChildEl(NavButton("theme-toggle", "Toggle Theme") { =>
+			app.theme.Update((t: String) => {
+				if t == "light" {
+					return "dark"
+				}
+				"light"
+			})
+		})
 
-	let routePath = loom.Span().Id("route-path").DynText(() => "Path: ${app.router.Path()}")
+	let routePath = loom.Span().Id("route-path").DynText(=> "Path: ${app.router.Path()}")
 
-	loom.Header().ChildEl(loom.H1().Text("Loom Phase 2 + 3 Showcase")).ChildEl(nav).ChildEl(routePath)
+	loom.Header()
+		.ChildEl(loom.H1().Text("Loom Phase 2 + 3 Showcase"))
+		.ChildEl(nav)
+		.ChildEl(routePath)
 }
 
 pub fun RenderShowcaseView(app: ShowcaseApp) -> loom.View {
 	reactivity.Provide(app.themeCtx, app.theme)
 
 	var branches = List[loom.SwitchBranch].New()
-	branches.Push(loom.MatchBranch(() => {
-		let p = app.router.Path()
-		p == "/" || p == "/home" || p == "/index.html"
-	}, () => RenderHomePanel(app)))
-	branches.Push(loom.MatchBranch(() => app.router.Path() == "/portal", () => RenderPortalPanel(app)))
-	branches.Push(loom.MatchBranch(() => app.router.Path() == "/interop", () => RenderInteropPanel(app)))
-	branches.Push(loom.MatchBranch(() => app.router.Path() == "/form", () => RenderFormPanel(app)))
-	branches.Push(loom.MatchBranch(() => app.router.Path() == "/login", () => RenderLoginPanel(app)))
+	branches.Push(loom.MatchBranch(
+		=> {
+			let p = app.router.Path()
+			p == "/" || p == "/home" || p == "/index.html"
+		},
+		=> RenderHomePanel(app),
+	))
+	branches.Push(loom.MatchBranch(=> app.router.Path() == "/portal", => RenderPortalPanel(app)))
+	branches.Push(loom.MatchBranch(=> app.router.Path() == "/interop", => RenderInteropPanel(app)))
+	branches.Push(loom.MatchBranch(=> app.router.Path() == "/form", => RenderFormPanel(app)))
+	branches.Push(loom.MatchBranch(=> app.router.Path() == "/login", => RenderLoginPanel(app)))
 
-	let switchView = loom.Switch(branches, () => RenderFallbackPanel(app))
+	let switchView = loom.Switch(branches, => RenderFallbackPanel(app))
 
 	loom.Div().Id("showcase-app").ChildEl(RenderHeader(app)).Child(switchView).Build()
 }
 
 pub fun MountShowcaseApp(container: dom.NodeId) -> loom.MountHandle {
-	loom.Mount(container, () => {
+	loom.Mount(container) { =>
 		let app = CreateShowcaseApp()
 		RenderShowcaseView(app)
-	})
+	}
 }
 
 @Export("Mount")
@@ -218,7 +293,7 @@ pub fun Mount() -> I32 {
 pub fun HydrateDemo() -> I32 {
 	if let .Some(hydrateRoot) = dom.QuerySelector("#hydrate-root") {
 		let count = reactivity.Signal.New(0)
-		_ = loom.Hydrate(hydrateRoot, () => RenderHydrateWidget(count))
+		_ = loom.Hydrate(hydrateRoot, => RenderHydrateWidget(count))
 	}
 	0i32
 }
