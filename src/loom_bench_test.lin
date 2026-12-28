@@ -1,0 +1,97 @@
+//! Benchmarks for `loom`: Signal dependency tracking, keyed `For` list diff, and SSR rendering.
+
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+import web.dom
+import loom.reactivity
+
+struct BenchItem {
+	id: String
+	label: String
+}
+
+fun MakeBenchItems(n: I64, offset: I64) -> List[BenchItem] {
+	let out = List[BenchItem].WithCapacity(n)
+	var i: I64 = 0
+	for i < n {
+		let k = (i + offset) % n
+		out.Push(BenchItem{ id: "k" + k.ToString(); label: "Item " + k.ToString() })
+		i += 1
+	}
+	out
+}
+
+@Bench
+fun BenchSignalDependencyChain100(b: ^testing.Bench) {
+	ResetEnv()
+	let src = reactivity.Signal.New(0)
+	var last = reactivity.Computed.New(=> src.Get() + 1)
+	var i: I64 = 0
+	for i < 16 {
+		let prev = last
+		last = reactivity.Computed.New(=> prev.Get() + 1)
+		i += 1
+	}
+	let total = box 0
+	let handle = Mount(dom.DocumentBody()) { =>
+		_ = reactivity.Effect { =>
+			*total = last.Get()
+		}
+		Empty()
+	}
+	let step = box 0
+	b.Iter { =>
+		var j: I64 = 0
+		for j < 100 {
+			*step = *step + 1
+			src.Set(*step)
+			j += 1
+		}
+		b.Keep(*total)
+	}
+	handle.Unmount()
+}
+
+@Bench
+fun BenchKeyedForDiffReorder200(b: ^testing.Bench) {
+	ResetEnv()
+	let a = MakeBenchItems(200, 0)
+	let c = MakeBenchItems(200, 50)
+	let sig = reactivity.Signal.New(a)
+	let handle = Mount(dom.DocumentBody()) { =>
+		For(=> sig.Get(), (it: BenchItem) => it.id, (it: BenchItem) => Li().Text(it.label).Build())
+	}
+	let flip = box 0
+	b.Iter { =>
+		*flip = *flip + 1
+		if (*flip & 1) == 0 {
+			sig.Set(a)
+		} else {
+			sig.Set(c)
+		}
+		b.Keep(KeyedNodeStats().reused)
+	}
+	handle.Unmount()
+}
+
+@Bench
+fun BenchLoomSsrRender200(b: ^testing.Bench) {
+	let items = MakeBenchItems(200, 0)
+	b.Iter { =>
+		ResetEnv()
+		let handle = Mount(dom.DocumentBody()) { =>
+			let list = Ul().Class("ssr-list")
+			var i: I64 = 0
+			for i < items.Len() {
+				let it = items[i]
+				_ = list.Child(Li().Attr("data-id", it.id).Text(it.label).Build())
+				i += 1
+			}
+			list.Build()
+		}
+		let html = dom.ToHtml(dom.DocumentBody())
+		handle.Unmount()
+		b.Keep(html.Len())
+	}
+}

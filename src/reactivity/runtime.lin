@@ -179,6 +179,10 @@ fun TrackDep(source: ^GraphNode) {
 		if sub.disposed {
 			return
 		}
+		let depLen = sub.deps.Len()
+		if depLen > 0 && sub.deps[depLen - 1].id == source.id {
+			return
+		}
 		if HasNodeById(sub.deps, source.id) {
 			return
 		}
@@ -365,11 +369,10 @@ fun FlushEffects() {
 			break
 		}
 		iterations += 1
-		var current: List[^GraphNode] = List.New()
-		for idx in 0..rt.pendingEffects.Len() {
-			if let .Some(eff) = rt.pendingEffects.Get(idx) {
-				current.Push(eff)
-			}
+		let pLen = rt.pendingEffects.Len()
+		var current = List[^GraphNode].WithCapacity(pLen)
+		for idx in 0..pLen {
+			current.Push(rt.pendingEffects[idx])
 		}
 		rt.pendingEffects.Clear()
 		for i in 0..current.Len() {

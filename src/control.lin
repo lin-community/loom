@@ -532,7 +532,7 @@ struct ForState[T] {
 /// Longest Increasing Subsequence (ignoring entries with value < 0).
 fun ComputeLisMask(seq: List[I64]) -> List[Bool] {
 	let n = seq.Len()
-	let mask = List[Bool].New()
+	let mask = List[Bool].WithCapacity(n)
 	for _ in 0..n {
 		mask.Push(false)
 	}
@@ -540,8 +540,8 @@ fun ComputeLisMask(seq: List[I64]) -> List[Bool] {
 		return mask
 	}
 
-	let tails = List[I64].New()
-	let prev = List[I64].New()
+	let tails = List[I64].WithCapacity(n)
+	let prev = List[I64].WithCapacity(n)
 	for _ in 0..n {
 		prev.Push(-1)
 	}
@@ -670,8 +670,8 @@ pub fun For[T](items: () -> List[T], keyFn: (T) -> String, render: (T) -> View) 
 						oldMap.Set(old.key, old)
 					}
 				}
-				var newEntries = List[^KeyedEntry[T]].New()
-				var oldIndices = List[I64].New()
+				var newEntries = List[^KeyedEntry[T]].WithCapacity(nextItems.Len())
+				var oldIndices = List[I64].WithCapacity(nextItems.Len())
 				for i in 0..nextItems.Len() {
 
 					if let .Some(item) = nextItems.Get(i) {
