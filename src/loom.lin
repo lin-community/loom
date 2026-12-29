@@ -5,7 +5,7 @@ import web.dom
 import loom.reactivity
 
 /// Package version string.
-pub const VERSION: String = "0.1.0"
+pub const VERSION: String = "0.2.3"
 
 /// Returns the Loom framework version string.
 pub fun Version() -> String {

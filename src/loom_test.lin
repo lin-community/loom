@@ -1154,3 +1154,13 @@ fun TestHydrateReusesPreRenderedDomAndZeroLeak(t: ^testing.Test) {
 	t.Equal(reactivity.ActiveScopeCount(), baseScopes)
 	t.Equal(dom.ActiveListenerCount(), baseListeners)
 }
+
+@Test
+fun TestVersionSyncAndRenderToStringEscaping(t: ^testing.Test) {
+	ResetEnv()
+	t.Equal(Version(), VERSION)
+	t.Equal(VERSION, "0.2.3")
+	let html = RenderToString(=> Div().Id("safe").Text("<script>alert(1)</script>").Build())
+	t.Assert(!html.Contains("<script>alert(1)</script>"))
+	t.Assert(html.Contains("safe"))
+}
