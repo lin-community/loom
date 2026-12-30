@@ -8,7 +8,7 @@
 
 ```toml
 [dependencies]
-"lin-community/loom" = "0.2.2"
+"lin-community/loom" = "0.2.4"
 ```
 
 ```bash
@@ -88,7 +88,15 @@ node scripts/dev-server.mjs --root examples/todomvc --entry examples/todomvc --o
 lin build --target js-none --sourcemap -o .lin/loom.mjs
 ```
 
-内置基准测试套件（`loom_bench_test.lin`），覆盖响应式刷新与 Keyed 列表协调热路径。
+内置基准测试套件（`loom_bench_test.lin`），覆盖响应式刷新、Keyed 列表协调与无头 SSR 渲染热路径。
+
+### 基准测试（`Lin 0.22.0-rc.1 --opt speed --samples 5 --time 200ms`，`aarch64-macos`）
+
+| 基准项 | `0.2.3` 基线 | `0.2.4` 优化后 | 加速比 | 分配次数/op |
+| --- | ---: | ---: | ---: | ---: |
+| `BenchSignalDependencyChain100` | `348.0 us` (`16.9 KB`, `295`) | **`175.3 us`** (`0 B`, `0`) | **1.99×** | **-100%** |
+| `BenchKeyedForDiffReorder200` | `691.2 us` (`224.9 KB`, `833`) | **`550.6 us`** (`202.9 KB`, `800`) | **1.26×** | -4% |
+| `BenchLoomSsrRender200` | `1.1 ms` (`555.0 KB`, `7520`) | **`782.8 us`** (`494.6 KB`, `5319`) | **1.41×** | -29% |
 
 ## TodoMVC 综合示例
 

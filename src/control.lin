@@ -491,9 +491,12 @@ pub struct KeyedStats {
 	pub moved: I64 = 0
 }
 
+// SAFETY: Keyed list counters are a single-threaded UI/headless runtime singleton;
+// Loom targets single-threaded JS/WASM and sequential native headless tests.
 unsafe var keyedStats: ?^KeyedStats = .None
 
 fun KeyedCounters() -> ^KeyedStats {
+	// SAFETY: Single-threaded access to process-wide keyed reconciliation counters.
 	unsafe {
 		if let .Some(stats) = keyedStats {
 			return stats
@@ -526,31 +529,31 @@ struct KeyedEntry[T] {
 
 struct ForState[T] {
 	entries: List[^KeyedEntry[T]]
+	scratchEntries: List[^KeyedEntry[T]]
+	entryByKey: Map[String, ^KeyedEntry[T]]
+	oldIndices: List[I64]
+	lisMask: List[Bool]
+	lisTails: List[I64]
+	lisPrev: List[I64]
 }
 
-/// Computes a boolean mask of length `seq.Len()` marking indices belonging to a
-/// Longest Increasing Subsequence (ignoring entries with value < 0).
-fun ComputeLisMask(seq: List[I64]) -> List[Bool] {
+/// Computes a boolean mask of length `seq.Len()` into `mask` marking indices belonging to a
+/// Longest Increasing Subsequence (ignoring entries with value < 0), reusing scratch lists.
+fun ComputeLisMaskInto(seq: List[I64], mask: List[Bool], tails: List[I64], prev: List[I64]) {
 	let n = seq.Len()
-	let mask = List[Bool].WithCapacity(n)
+	mask.Clear()
+	tails.Clear()
+	prev.Clear()
 	for _ in 0..n {
 		mask.Push(false)
+		prev.Push(-1)
 	}
 	if n == 0 {
-		return mask
-	}
-
-	let tails = List[I64].WithCapacity(n)
-	let prev = List[I64].WithCapacity(n)
-	for _ in 0..n {
-		prev.Push(-1)
+		return
 	}
 
 	for i in 0..n {
-		var val = -1
-		if let .Some(v) = seq.Get(i) {
-			val = v
-		}
+		let val = seq[i]
 		if val < 0 {
 			continue
 		}
@@ -558,47 +561,31 @@ fun ComputeLisMask(seq: List[I64]) -> List[Bool] {
 		var hi = tails.Len()
 		for lo < hi {
 			let mid = (lo + hi) / 2
-			var midIdx = 0
-			if let .Some(idx) = tails.Get(mid) {
-				midIdx = idx
-			}
-			var midVal = -1
-			if let .Some(v) = seq.Get(midIdx) {
-				midVal = v
-			}
-			if midVal < val {
+			let midIdx = tails[mid]
+			if seq[midIdx] < val {
 				lo = mid + 1
 			} else {
 				hi = mid
 			}
 		}
 		if lo > 0 {
-			if let .Some(pIdx) = tails.Get(lo - 1) {
-				prev.Set(i, pIdx)
-			}
+			prev[i] = tails[lo - 1]
 		}
 		if lo == tails.Len() {
 			tails.Push(i)
 		} else {
-			tails.Set(lo, i)
+			tails[lo] = i
 		}
 	}
 
-	if tails.Len() > 0 {
-		if let .Some(last) = tails.Get(tails.Len() - 1) {
-			var cur = last
-			for cur >= 0 {
-				mask.Set(cur, true)
-				if let .Some(p) = prev.Get(cur) {
-					cur = p
-				} else {
-					cur = -1
-				}
-			}
+	let tLen = tails.Len()
+	if tLen > 0 {
+		var cur = tails[tLen - 1]
+		for cur >= 0 {
+			mask[cur] = true
+			cur = prev[cur]
 		}
 	}
-
-	mask
 }
 
 /// Checks whether `nodes` are already positioned contiguously immediately before `nextAnchor`.
@@ -607,22 +594,27 @@ fun IsAlreadyBefore(nodes: List[dom.NodeId], nextAnchor: dom.NodeId) -> Bool {
 	if count == 0 {
 		return true
 	}
+	if count == 1 {
+		if let .Some(sib) = dom.NextSibling(nodes[0]) {
+			return sib == nextAnchor
+		}
+		return false
+	}
 	var expectedNext = nextAnchor
 	var idx = count - 1
 	for idx >= 0 {
-		if let .Some(n) = nodes.Get(idx) {
-			match dom.NextSibling(n) {
-				.Some(sib) => {
-					if sib != expectedNext {
-						return false
-					}
-				}
-				.None => {
+		let n = nodes[idx]
+		match dom.NextSibling(n) {
+			.Some(sib) => {
+				if sib != expectedNext {
 					return false
 				}
 			}
-			expectedNext = n
+			.None => {
+				return false
+			}
 		}
+		expectedNext = n
 		idx -= 1
 	}
 	true
@@ -640,131 +632,178 @@ pub fun For[T](items: () -> List[T], keyFn: (T) -> String, render: (T) -> View) 
 		let ownerScope = reactivity.CurrentScope()
 		let endAnchor = ClaimOrCreateAnchor(parent, "for", anchor)
 
-		let st = box ForState[T]{ entries: List[^KeyedEntry[T]].New() }
+		let st = box ForState[T]{
+			entries: List[^KeyedEntry[T]].New()
+			scratchEntries: List[^KeyedEntry[T]].New()
+			entryByKey: Map[String, ^KeyedEntry[T]].New()
+			oldIndices: List[I64].New()
+			lisMask: List[Bool].New()
+			lisTails: List[I64].New()
+			lisPrev: List[I64].New()
+		}
 		let counters = KeyedCounters()
 
 		reactivity.OnCleanup { =>
 			for i in 0..st.entries.Len() {
-				if let .Some(entry) = st.entries.Get(i) {
-					entry.scope.Dispose()
-					counters.removed += entry.nodes.Len()
-					for j in 0..entry.nodes.Len() {
-						if let .Some(n) = entry.nodes.Get(j) {
-							dom.DisposeTree(n)
-						}
-					}
+				let entry = st.entries[i]
+				entry.scope.Dispose()
+				let nLen = entry.nodes.Len()
+				counters.removed += nLen
+				for j in 0..nLen {
+					dom.DisposeTree(entry.nodes[j])
 				}
 			}
 			st.entries.Clear()
+			st.scratchEntries.Clear()
+			st.entryByKey.Clear()
+			st.oldIndices.Clear()
+			st.lisMask.Clear()
+			st.lisTails.Clear()
+			st.lisPrev.Clear()
 		}
 
 		_ = reactivity.Effect { =>
 			let nextItems = items()
 			reactivity.Untrack { =>
-				var oldMap = Map[String, ^KeyedEntry[T]].New()
-				for i in 0..st.entries.Len() {
-					if let .Some(old) = st.entries.Get(i) {
-						old.kept = false
-						old.oldIndex = i
-						old.isNew = false
-						oldMap.Set(old.key, old)
-					}
+				let entryByKey = st.entryByKey
+				let oldLen = st.entries.Len()
+				var i: I64 = 0
+				for i < oldLen {
+					let old = st.entries[i]
+					old.kept = false
+					old.oldIndex = i
+					old.isNew = false
+					i += 1
 				}
-				var newEntries = List[^KeyedEntry[T]].WithCapacity(nextItems.Len())
-				var oldIndices = List[I64].WithCapacity(nextItems.Len())
-				for i in 0..nextItems.Len() {
-
-					if let .Some(item) = nextItems.Get(i) {
-						let k = keyFn(item)
-						var reused = false
-						if let .Some(existing) = oldMap.Get(k) {
-							if !existing.kept {
-								existing.kept = true
-								counters.reused += existing.nodes.Len()
-								newEntries.Push(existing)
-								oldIndices.Push(existing.oldIndex)
+				let newEntries = st.scratchEntries
+				newEntries.Clear()
+				let oldIndices = st.oldIndices
+				oldIndices.Clear()
+				let nextLen = nextItems.Len()
+				var keptCount: I64 = 0
+				var prevOldIdx: I64 = -1
+				var needsMoveCheck = false
+				i = 0
+				for i < nextLen {
+					let item = nextItems[i]
+					let k = keyFn(item)
+					var reused = false
+					if oldLen > 0 {
+						if i < oldLen {
+							let samePos = st.entries[i]
+							if !samePos.kept && samePos.key == k {
+								samePos.kept = true
+								keptCount += 1
+								counters.reused += samePos.nodes.Len()
+								newEntries.Push(samePos)
+								oldIndices.Push(i)
+								if i < prevOldIdx {
+									needsMoveCheck = true
+								} else {
+									prevOldIdx = i
+								}
 								reused = true
 							}
 						}
 						if !reused {
-							let itemScope = NewChildScope(ownerScope)
-							let view = itemScope.Run(=> render(item))
-							let created = box KeyedEntry[T]{
-								key: k
-								scope: itemScope
-								nodes: List[dom.NodeId].New()
-								oldIndex: -1
-								isNew: true
-								kept: true
-								pendingView: .Some(view)
+							if let .Some(existing) = entryByKey.Get(k) {
+								if !existing.kept {
+									existing.kept = true
+									keptCount += 1
+									counters.reused += existing.nodes.Len()
+									newEntries.Push(existing)
+									let oi = existing.oldIndex
+									oldIndices.Push(oi)
+									if oi < prevOldIdx {
+										needsMoveCheck = true
+									} else {
+										prevOldIdx = oi
+									}
+									reused = true
+								}
 							}
-							newEntries.Push(created)
-							oldIndices.Push(-1)
 						}
 					}
+					if !reused {
+						let itemScope = NewChildScope(ownerScope)
+						let view = itemScope.Run(=> render(item))
+						let created = box KeyedEntry[T]{
+							key: k
+							scope: itemScope
+							nodes: List[dom.NodeId].New()
+							oldIndex: -1
+							isNew: true
+							kept: true
+							pendingView: .Some(view)
+						}
+						newEntries.Push(created)
+						oldIndices.Push(-1)
+					}
+					i += 1
 				}
-				for i in 0..st.entries.Len() {
-
-					// 1. Dispose and remove all entries not present in the new list.
-					if let .Some(old) = st.entries.Get(i) {
+				if keptCount < oldLen {
+					i = 0
+					for i < oldLen {
+						let old = st.entries[i]
 						if !old.kept {
-							old.scope.Dispose()
-							counters.removed += old.nodes.Len()
-							for j in 0..old.nodes.Len() {
-								if let .Some(n) = old.nodes.Get(j) {
-									dom.DisposeTree(n)
+							if let .Some(cur) = entryByKey.Get(old.key) {
+								if cur.scope.Id() == old.scope.Id() {
+									_ = entryByKey.Delete(old.key)
 								}
+							}
+							old.scope.Dispose()
+							let nLen = old.nodes.Len()
+							counters.removed += nLen
+							for j in 0..nLen {
+								dom.DisposeTree(old.nodes[j])
 							}
 							old.nodes.Clear()
 						}
+						i += 1
 					}
 				}
-				let lisMask = ComputeLisMask(oldIndices)
+				if needsMoveCheck {
+					ComputeLisMaskInto(oldIndices, st.lisMask, st.lisTails, st.lisPrev)
+				}
+				let lisMask = st.lisMask
 				var nextAnchor = endAnchor
 				var idx = newEntries.Len() - 1
 				for idx >= 0 {
-
-					// 2. Compute LIS of kept old indices to minimize DOM moves.
-
-					// 3. Backward pass: mount new entries and move only non-LIS entries.
-					if let .Some(entry) = newEntries.Get(idx) {
-						if entry.isNew {
-							if let .Some(view) = entry.pendingView {
-								let mounted = entry.scope.Run(=> view.MountInto(parent, nextAnchor))
-								entry.nodes = mounted
-								counters.mounted += mounted.Len()
-								entry.pendingView = .None
-							}
-							entry.isNew = false
-						} else {
-							var inLis = false
-							if let .Some(flag) = lisMask.Get(idx) {
-								inLis = flag
-							}
-							if !inLis && !IsAlreadyBefore(entry.nodes, nextAnchor) {
-								for j in 0..entry.nodes.Len() {
-									if let .Some(n) = entry.nodes.Get(j) {
-										dom.InsertBefore(parent, n, nextAnchor)
-										counters.moved += 1
-									}
-								}
-							}
+					let entry = newEntries[idx]
+					if entry.isNew {
+						if let .Some(view) = entry.pendingView {
+							let mounted = entry.scope.Run(=> view.MountInto(parent, nextAnchor))
+							entry.nodes = mounted
+							counters.mounted += mounted.Len()
+							entry.pendingView = .None
 						}
-						if entry.nodes.Len() > 0 {
-							if let .Some(firstNode) = entry.nodes.Get(0) {
-								nextAnchor = firstNode
+						entry.isNew = false
+						if entryByKey.Get(entry.key) == .None {
+							entryByKey.Set(entry.key, entry)
+						}
+					} else if needsMoveCheck {
+						if !lisMask[idx] && !IsAlreadyBefore(entry.nodes, nextAnchor) {
+							let nLen = entry.nodes.Len()
+							for j in 0..nLen {
+								dom.InsertBefore(parent, entry.nodes[j], nextAnchor)
+								counters.moved += 1
 							}
 						}
 					}
+					if entry.nodes.Len() > 0 {
+						nextAnchor = entry.nodes[0]
+					}
 					idx -= 1
 				}
+				let prevEntries = st.entries
 				st.entries = newEntries
+				st.scratchEntries = prevEntries
 			}
 		}
 
 		AdvancePastHydrateNode(parent, endAnchor)
 
-		let out = List[dom.NodeId].New()
+		let out = List[dom.NodeId].WithCapacity(1)
 		out.Push(endAnchor)
 		out
 	})

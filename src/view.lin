@@ -9,21 +9,47 @@ import loom.reactivity
 /// creates real DOM nodes and wires fine-grained reactive `Effect`s and event
 /// listeners to the currently active `reactivity.Scope`.
 pub struct View {
-	mountFn: (dom.NodeId, dom.NodeId) -> List[dom.NodeId]
+	mountFn: ?((dom.NodeId, dom.NodeId) -> List[dom.NodeId]) = .None
+	elData: ?^ElData = .None
 }
 
 def View {
 	/// Creates a `View` from a custom mount function `(parent, anchor) -> List[NodeId]`.
 	pub fun New(mountFn: (dom.NodeId, dom.NodeId) -> List[dom.NodeId]) -> View {
-		View{ mountFn: mountFn }
+		View{ mountFn: .Some(mountFn); elData: .None }
 	}
 
 	/// Mounts this view into `parent` immediately before `anchor` (or appends when `anchor` is invalid).
 	/// Returns the top-level DOM node handles inserted into `parent`.
 
 	pub fun MountInto(self, parent: dom.NodeId, anchor: dom.NodeId) -> List[dom.NodeId] {
-		let f = self.mountFn
-		f(parent, anchor)
+		match self.elData {
+			.Some(data) => {
+				let node = MountElDataInto(data, parent, anchor)
+				let out = List[dom.NodeId].WithCapacity(1)
+				out.Push(node)
+				out
+			}
+			.None => match self.mountFn {
+				.Some(f) => f(parent, anchor)
+				.None => List[dom.NodeId].New()
+			}
+		}
+	}
+
+	/// Internal fast path for mounting a child view when its returned node list is discarded.
+	fun MountDiscardInto(self, parent: dom.NodeId, anchor: dom.NodeId) {
+		match self.elData {
+			.Some(data) => {
+				_ = MountElDataInto(data, parent, anchor)
+			}
+			.None => match self.mountFn {
+				.Some(f) => {
+					_ = f(parent, anchor)
+				}
+				.None => {}
+			}
+		}
 	}
 }
 

@@ -1,5 +1,4 @@
 //! Scoped and deduplicated `<style>` stylesheet injection into `dom.DocumentHead()`.
-@file:Unsafe
 
 import web.dom
 import loom.reactivity
@@ -14,15 +13,19 @@ struct StyleRegistry {
 	entries: Map[String, ^StyleEntry]
 }
 
+// SAFETY: Single-threaded UI style registry singleton (also built for js-none/wasm32-wasi without Mutex).
 unsafe var gStyles: ?^StyleRegistry = .None
 
 fun EnsureStyleRegistry() -> ^StyleRegistry {
-	if let .Some(reg) = gStyles {
-		return reg
+	// SAFETY: Reads/lazily initializes the process-local style registry on the UI thread.
+	unsafe {
+		if let .Some(reg) = gStyles {
+			return reg
+		}
+		let reg = box StyleRegistry{ entries: Map[String, ^StyleEntry].New() }
+		gStyles = .Some(reg)
+		reg
 	}
-	let reg = box StyleRegistry{ entries: Map[String, ^StyleEntry].New() }
-	gStyles = .Some(reg)
-	reg
 }
 
 /// Injects `<style data-loom-style="id">css</style>` into `dom.DocumentHead()`.

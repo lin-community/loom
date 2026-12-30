@@ -4,10 +4,20 @@ import std.strings
 import web.dom
 import loom.reactivity
 
+struct StaticAttr {
+	name: String
+	value: String
+}
+
 struct ElData {
 	tag: String
-	ops: List[(dom.NodeId) -> Unit]
-	children: List[View]
+	attr0Name: String = ""
+	attr0Val: String = ""
+	class0: String = ""
+	staticAttrs: ?List[StaticAttr] = .None
+	staticText: ?String = .None
+	ops: ?List[(dom.NodeId) -> Unit] = .None
+	children: ?List[View] = .None
 }
 
 /// Fluent builder for an HTML element with fine-grained reactive bindings.
@@ -17,61 +27,126 @@ pub struct El {
 
 /// Creates a new element builder for the given HTML tag name.
 pub fun Element(tag: String) -> El {
-	El{
-		inner: box ElData{
-			tag: tag
-			ops: List[(dom.NodeId) -> Unit].New()
-			children: List[View].New()
+	El{ inner: box ElData{ tag: tag } }
+}
+
+fun PushElOp(data: ^ElData, op: (dom.NodeId) -> Unit) {
+	match data.ops {
+		.Some(list) => list.Push(op)
+		.None => {
+			let list = List[(dom.NodeId) -> Unit].WithCapacity(4)
+			list.Push(op)
+			data.ops = .Some(list)
+		}
+	}
+}
+
+fun PushElChild(data: ^ElData, child: View) {
+	match data.children {
+		.Some(list) => list.Push(child)
+		.None => {
+			let list = List[View].WithCapacity(4)
+			match data.staticText {
+				.Some(txt) => {
+					list.Push(Text(txt))
+					data.staticText = .None
+				}
+				.None => {}
+			}
+			list.Push(child)
+			data.children = .Some(list)
 		}
 	}
 }
 
 fun ApplyElementOps(data: ^ElData, node: dom.NodeId) {
-	for i in 0..data.ops.Len() {
-		if let .Some(op) = data.ops.Get(i) {
-			op(node)
+	if data.attr0Name.Len() > 0 {
+		dom.SetAttr(node, data.attr0Name, data.attr0Val)
+	}
+	if data.class0.Len() > 0 {
+		dom.AddClass(node, data.class0)
+	}
+	match data.staticAttrs {
+		.Some(attrs) => {
+			var i: I64 = 0
+			for i < attrs.Len() {
+				let a = attrs[i]
+				dom.SetAttr(node, a.name, a.value)
+				i += 1
+			}
+		}
+		.None => {}
+	}
+	match data.ops {
+		.Some(ops) => {
+			var i: I64 = 0
+			for i < ops.Len() {
+				let op = ops[i]
+				op(node)
+				i += 1
+			}
+		}
+		.None => {}
+	}
+}
+
+fun MountElDataInto(data: ^ElData, parent: dom.NodeId, anchor: dom.NodeId) -> dom.NodeId {
+	var node = dom.NodeId.Invalid()
+	var hydrated = false
+	if let .Some(existing) = TryClaimHydrateElement(parent, data.tag) {
+		node = existing
+		hydrated = true
+	} else {
+		node = dom.CreateElement(data.tag)
+	}
+	// A select cannot retain its initial value until its options exist.
+	if data.tag != "select" {
+		ApplyElementOps(data, node)
+	}
+	if hydrated {
+		PushHydrateFrame(node)
+	}
+	let noAnchor = dom.NodeId.Invalid()
+	match data.children {
+		.Some(children) => {
+			var j: I64 = 0
+			for j < children.Len() {
+				children[j].MountDiscardInto(node, noAnchor)
+				j += 1
+			}
+		}
+		.None => match data.staticText {
+			.Some(txt) => {
+				if hydrated {
+					if let .Some(existing) = TryClaimHydrateText(node) {
+						if dom.GetText(existing) != txt {
+							dom.SetText(existing, txt)
+						}
+					} else {
+						dom.AppendChild(node, dom.CreateText(txt))
+					}
+				} else {
+					dom.AppendChild(node, dom.CreateText(txt))
+				}
+			}
+			.None => {}
 		}
 	}
+	if data.tag == "select" {
+		ApplyElementOps(data, node)
+	}
+	if hydrated {
+		PopHydrateFrame()
+	} else {
+		InsertNode(parent, node, anchor)
+	}
+	node
 }
 
 def El {
 	/// Converts this element builder into a mountable `View`.
 	pub fun Build(self) -> View {
-		let data = self.inner
-		View.New((parent: dom.NodeId, anchor: dom.NodeId) => {
-			var node = dom.NodeId.Invalid()
-			var hydrated = false
-			if let .Some(existing) = TryClaimHydrateElement(parent, data.tag) {
-				node = existing
-				hydrated = true
-			} else {
-				node = dom.CreateElement(data.tag)
-			}
-			// A select cannot retain its initial value until its options exist.
-			if data.tag != "select" {
-				ApplyElementOps(data, node)
-			}
-			if hydrated {
-				PushHydrateFrame(node)
-			}
-			let noAnchor = dom.NodeId.Invalid()
-			for j in 0..data.children.Len() {
-				if let .Some(child) = data.children.Get(j) {
-					_ = child.MountInto(node, noAnchor)
-				}
-			}
-			if data.tag == "select" {
-				ApplyElementOps(data, node)
-			}
-			if hydrated {
-				PopHydrateFrame()
-			} else {
-				InsertNode(parent, node, anchor)
-			}
-			let out = List[dom.NodeId].New()
-			out.Push(node)
-			out
-		})
+		View{ mountFn: .None; elData: .Some(self.inner) }
 	}
 
 	/// Alias for `Build()`.
@@ -83,14 +158,14 @@ def El {
 	/// Appends a child `View`.
 
 	pub fun Child(self, child: View) -> El {
-		self.inner.children.Push(child)
+		PushElChild(self.inner, child)
 		self
 	}
 
 	/// Appends a child `El` builder (equivalent to `.Child(child.Build())`).
 
 	pub fun ChildEl(self, child: El) -> El {
-		self.inner.children.Push(child.Build())
+		PushElChild(self.inner, child.Build())
 		self
 	}
 
@@ -98,9 +173,7 @@ def El {
 
 	pub fun Children(self, views: List[View]) -> El {
 		for i in 0..views.Len() {
-			if let .Some(v) = views.Get(i) {
-				self.inner.children.Push(v)
-			}
+			PushElChild(self.inner, views[i])
 		}
 		self
 	}
@@ -108,28 +181,48 @@ def El {
 	/// Appends a static text node child.
 
 	pub fun Text(self, text: String) -> El {
-		self.inner.children.Push(Text(text))
+		if self.inner.children == .None && self.inner.staticText == .None {
+			self.inner.staticText = .Some(text)
+			return self
+		}
+		PushElChild(self.inner, Text(text))
 		self
 	}
 
 	/// Appends a reactive text node child that updates in-place.
 
 	pub fun DynText(self, fn: () -> String) -> El {
-		self.inner.children.Push(DynText(fn))
+		PushElChild(self.inner, DynText(fn))
 		self
 	}
 
 	/// Sets a static HTML attribute.
 
 	pub fun Attr(self, name: String, value: String) -> El {
-		self.inner.ops.Push((node: dom.NodeId) => { dom.SetAttr(node, name, value) })
+		if self.inner.ops == .None {
+			if self.inner.attr0Name.Len() == 0 {
+				self.inner.attr0Name = name
+				self.inner.attr0Val = value
+				return self
+			}
+			match self.inner.staticAttrs {
+				.Some(attrs) => attrs.Push(StaticAttr{ name: name; value: value })
+				.None => {
+					let attrs = List[StaticAttr].WithCapacity(4)
+					attrs.Push(StaticAttr{ name: name; value: value })
+					self.inner.staticAttrs = .Some(attrs)
+				}
+			}
+			return self
+		}
+		PushElOp(self.inner, (node: dom.NodeId) => { dom.SetAttr(node, name, value) })
 		self
 	}
 
 	/// Binds a reactive optional HTML attribute (removes attribute when `.None`).
 
 	pub fun DynAttr(self, name: String, fn: () -> ?String) -> El {
-		self.inner.ops.Push((node: dom.NodeId) => {
+		PushElOp(self.inner, (node: dom.NodeId) => {
 			_ = reactivity.Effect { =>
 				match fn() {
 					.Some(v) => dom.SetAttr(node, name, v)
@@ -143,7 +236,7 @@ def El {
 	/// Binds a reactive string HTML attribute.
 
 	pub fun DynAttrStr(self, name: String, fn: () -> String) -> El {
-		self.inner.ops.Push((node: dom.NodeId) => {
+		PushElOp(self.inner, (node: dom.NodeId) => {
 			_ = reactivity.Effect { => dom.SetAttr(node, name, fn()) }
 		})
 		self
@@ -182,14 +275,20 @@ def El {
 	/// Adds one or more space-separated static CSS class names.
 
 	pub fun Class(self, classes: String) -> El {
-		self.inner.ops.Push((node: dom.NodeId) => {
+		let trimmed = classes.Trim()
+		if trimmed.Len() == 0 {
+			return self
+		}
+		if self.inner.ops == .None && self.inner.class0.Len() == 0 && trimmed.IndexOf(" ") == .None {
+			self.inner.class0 = trimmed
+			return self
+		}
+		PushElOp(self.inner, (node: dom.NodeId) => {
 			let parts = classes.Split(" ")
 			for i in 0..parts.Len() {
-				if let .Some(raw) = parts.Get(i) {
-					let cls = raw.Trim()
-					if cls != "" {
-						dom.AddClass(node, cls)
-					}
+				let cls = parts[i].Trim()
+				if cls != "" {
+					dom.AddClass(node, cls)
 				}
 			}
 		})
@@ -199,7 +298,7 @@ def El {
 	/// Reactively toggles CSS class `name` based on `cond()`.
 
 	pub fun DynClass(self, name: String, cond: () -> Bool) -> El {
-		self.inner.ops.Push((node: dom.NodeId) => {
+		PushElOp(self.inner, (node: dom.NodeId) => {
 			_ = reactivity.Effect { => dom.ToggleClass(node, name, cond()) }
 		})
 		self
@@ -208,14 +307,14 @@ def El {
 	/// Sets a static inline CSS style property.
 
 	pub fun Style(self, prop: String, value: String) -> El {
-		self.inner.ops.Push((node: dom.NodeId) => { dom.SetStyle(node, prop, value) })
+		PushElOp(self.inner, (node: dom.NodeId) => { dom.SetStyle(node, prop, value) })
 		self
 	}
 
 	/// Reactively sets (or removes when `""`) an inline CSS style property.
 
 	pub fun DynStyle(self, prop: String, fn: () -> String) -> El {
-		self.inner.ops.Push((node: dom.NodeId) => {
+		PushElOp(self.inner, (node: dom.NodeId) => {
 			_ = reactivity.Effect { =>
 				let v = fn()
 				if v == "" {
@@ -231,14 +330,14 @@ def El {
 	/// Sets the initial controlled `.value` property.
 
 	pub fun Value(self, value: String) -> El {
-		self.inner.ops.Push((node: dom.NodeId) => { dom.SetValue(node, value) })
+		PushElOp(self.inner, (node: dom.NodeId) => { dom.SetValue(node, value) })
 		self
 	}
 
 	/// Reactively updates the controlled `.value` property.
 
 	pub fun DynValue(self, fn: () -> String) -> El {
-		self.inner.ops.Push((node: dom.NodeId) => {
+		PushElOp(self.inner, (node: dom.NodeId) => {
 			_ = reactivity.Effect { => dom.SetValue(node, fn()) }
 		})
 		self
@@ -247,14 +346,14 @@ def El {
 	/// Sets the initial controlled `.checked` property.
 
 	pub fun Checked(self, checked: Bool) -> El {
-		self.inner.ops.Push((node: dom.NodeId) => { dom.SetChecked(node, checked) })
+		PushElOp(self.inner, (node: dom.NodeId) => { dom.SetChecked(node, checked) })
 		self
 	}
 
 	/// Reactively updates the controlled `.checked` property.
 
 	pub fun DynChecked(self, fn: () -> Bool) -> El {
-		self.inner.ops.Push((node: dom.NodeId) => {
+		PushElOp(self.inner, (node: dom.NodeId) => {
 			_ = reactivity.Effect { => dom.SetChecked(node, fn()) }
 		})
 		self
@@ -263,14 +362,14 @@ def El {
 	/// Sets the `.disabled` property.
 
 	pub fun Disabled(self, disabled: Bool) -> El {
-		self.inner.ops.Push((node: dom.NodeId) => { dom.SetDisabled(node, disabled) })
+		PushElOp(self.inner, (node: dom.NodeId) => { dom.SetDisabled(node, disabled) })
 		self
 	}
 
 	/// Reactively updates the `.disabled` property.
 
 	pub fun DynDisabled(self, fn: () -> Bool) -> El {
-		self.inner.ops.Push((node: dom.NodeId) => {
+		PushElOp(self.inner, (node: dom.NodeId) => {
 			_ = reactivity.Effect { => dom.SetDisabled(node, fn()) }
 		})
 		self
@@ -279,7 +378,7 @@ def El {
 	/// Registers a DOM event listener with automatic cleanup when the enclosing `Scope` disposes.
 
 	pub fun On(self, eventType: String, handler: (dom.Event) -> Unit) -> El {
-		self.inner.ops.Push((node: dom.NodeId) => {
+		PushElOp(self.inner, (node: dom.NodeId) => {
 			let evId = dom.Listen(node, eventType, handler)
 			reactivity.OnCleanup(=> dom.Unlisten(evId))
 		})
@@ -295,7 +394,7 @@ def El {
 		stopPropagation: Bool,
 		handler: (dom.Event) -> Unit,
 	) -> El {
-		self.inner.ops.Push((node: dom.NodeId) => {
+		PushElOp(self.inner, (node: dom.NodeId) => {
 			let evId = dom.ListenWithOptions(node, eventType, preventDefault, stopPropagation, handler)
 			reactivity.OnCleanup(=> dom.Unlisten(evId))
 		})
@@ -347,7 +446,7 @@ def El {
 	/// Two-way binding for text/input `.value` synchronized with `sig`.
 
 	pub fun ModelValue(self, sig: reactivity.Signal[String]) -> El {
-		self.inner.ops.Push((node: dom.NodeId) => {
+		PushElOp(self.inner, (node: dom.NodeId) => {
 			_ = reactivity.Effect { =>
 				let v = sig.Get()
 				if dom.GetValue(node) != v {
@@ -367,7 +466,7 @@ def El {
 	/// Two-way binding for checkbox/radio `.checked` synchronized with `sig`.
 
 	pub fun ModelChecked(self, sig: reactivity.Signal[Bool]) -> El {
-		self.inner.ops.Push((node: dom.NodeId) => {
+		PushElOp(self.inner, (node: dom.NodeId) => {
 			_ = reactivity.Effect { =>
 				let c = sig.Get()
 				if dom.GetChecked(node) != c {
@@ -393,7 +492,7 @@ def El {
 	/// Invokes `cb(node)` when this element is created and mounted.
 
 	pub fun Ref(self, cb: (dom.NodeId) -> Unit) -> El {
-		self.inner.ops.Push(cb)
+		PushElOp(self.inner, cb)
 		self
 	}
 }

@@ -19,10 +19,11 @@ def[T] Computed[T] {
 		node.recompute = .Some(=> {
 			let rt = GetRuntime()
 			node.computing = true
-			ClearDeps(node)
+			BeginDepsTrack(node)
 			let prevSub = rt.activeSub
 			rt.activeSub = .Some(node)
 			defer {
+				EndDepsTrack(node)
 				rt.activeSub = prevSub
 				node.computing = false
 			}

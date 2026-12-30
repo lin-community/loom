@@ -44,35 +44,40 @@ fun NewEffectInnerScope(parent: ?^ScopeNode) -> ^ScopeNode {
 
 fun RunScopeCleanupsAndChildren(node: ^ScopeNode) {
 	// Dispose child scopes in reverse (LIFO) order.
-	var i = node.children.Len() - 1
-	for i >= 0 {
-		if let .Some(child) = node.children.Get(i) {
-			DisposeScopeNode(child)
+	let childLen = node.children.Len()
+	if childLen > 0 {
+		var i = childLen - 1
+		for i >= 0 {
+			DisposeScopeNode(node.children[i])
+			i -= 1
 		}
-		i -= 1
+		node.children.Clear()
 	}
-	node.children.Clear()
 
 	// Dispose owned effects in reverse (LIFO) order.
-	var j = node.effects.Len() - 1
-	for j >= 0 {
-		if let .Some(eff) = node.effects.Get(j) {
-			DisposeEffectNode(eff)
+	let effLen = node.effects.Len()
+	if effLen > 0 {
+		var j = effLen - 1
+		for j >= 0 {
+			DisposeEffectNode(node.effects[j])
+			j -= 1
 		}
-		j -= 1
+		node.effects.Clear()
 	}
-	node.effects.Clear()
 
 	// Run cleanup callbacks in reverse (LIFO) order without tracking.
-	var k = node.cleanups.Len() - 1
-	for k >= 0 {
-		if let .Some(entry) = node.cleanups.Get(k) {
-			Untrack(entry.cb)
+	let cleanupLen = node.cleanups.Len()
+	if cleanupLen > 0 {
+		var k = cleanupLen - 1
+		for k >= 0 {
+			Untrack(node.cleanups[k].cb)
+			k -= 1
 		}
-		k -= 1
+		node.cleanups.Clear()
 	}
-	node.cleanups.Clear()
-	node.contexts = Map.New()
+	if node.contexts.Len() > 0 {
+		node.contexts.Clear()
+	}
 }
 
 fun DisposeScopeNode(node: ^ScopeNode) {

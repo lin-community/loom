@@ -22,6 +22,7 @@ struct GraphNode {
 	computing: Bool
 	disposed: Bool
 	queued: Bool
+	depCursor: I64 = 0
 	deps: List[^GraphNode]
 	depVersions: List[I64]
 	subs: List[^GraphNode]
@@ -53,6 +54,7 @@ struct Runtime {
 	batchDepth: I64
 	flushing: Bool
 	pendingEffects: List[^GraphNode]
+	flushScratch: List[^GraphNode]
 	activeEffects: I64
 	activeScopes: I64
 	cycleGuardHits: I64
@@ -62,9 +64,11 @@ struct Runtime {
 	afterFlush: Map[I64, ^CleanupEntry]
 }
 
+// SAFETY: Single-threaded UI reactive runtime singleton (also built for js-none/wasm32-wasi without Mutex).
 unsafe var globalRuntime: ?^Runtime = .None
 
 fun GetRuntime() -> ^Runtime {
+	// SAFETY: Reads/lazily initializes the process-local reactive runtime singleton on the UI thread.
 	unsafe {
 		match globalRuntime {
 			.Some(rt) => rt
@@ -76,6 +80,7 @@ fun GetRuntime() -> ^Runtime {
 					batchDepth: 0
 					flushing: false
 					pendingEffects: List.New()
+					flushScratch: List.New()
 					activeEffects: 0
 					activeScopes: 0
 					cycleGuardHits: 0
@@ -173,33 +178,78 @@ fun RemoveScopeById(var list: List[^ScopeNode], targetId: I64) {
 	_ = list.Pop()
 }
 
+fun HasNodeByIdPrefix(list: List[^GraphNode], limit: I64, targetId: I64) -> Bool {
+	var i: I64 = 0
+	for i < limit {
+		if list[i].id == targetId {
+			return true
+		}
+		i += 1
+	}
+	false
+}
+
+fun BeginDepsTrack(sub: ^GraphNode) {
+	sub.depCursor = 0
+}
+
+fun EndDepsTrack(sub: ^GraphNode) {
+	let keep = sub.depCursor
+	let total = sub.deps.Len()
+	if keep >= total {
+		return
+	}
+	var i = keep
+	for i < total {
+		RemoveNodeById(var sub.deps[i].subs, sub.id)
+		i += 1
+	}
+	for sub.deps.Len() > keep {
+		_ = sub.deps.Pop()
+		_ = sub.depVersions.Pop()
+	}
+}
+
 fun TrackDep(source: ^GraphNode) {
 	let rt = GetRuntime()
 	if let .Some(sub) = rt.activeSub {
 		if sub.disposed {
 			return
 		}
+		let cur = sub.depCursor
 		let depLen = sub.deps.Len()
-		if depLen > 0 && sub.deps[depLen - 1].id == source.id {
+		// Fast path: dependency matches the same slot from the previous run (0 graph mutations).
+		if cur < depLen && sub.deps[cur].id == source.id {
+			sub.depVersions.Set(cur, source.version)
+			sub.depCursor = cur + 1
 			return
 		}
-		if HasNodeById(sub.deps, source.id) {
-			return
+		if cur > 0 {
+			if sub.deps[cur - 1].id == source.id {
+				return
+			}
+			if HasNodeByIdPrefix(sub.deps, cur, source.id) {
+				return
+			}
+		}
+		// Branch changed: detach stale trailing deps starting at `cur` before appending new dep.
+		if cur < depLen {
+			EndDepsTrack(sub)
 		}
 		sub.deps.Push(source)
 		sub.depVersions.Push(source.version)
+		sub.depCursor = sub.deps.Len()
 		source.subs.Push(sub)
 	}
 }
 
 fun ClearDeps(sub: ^GraphNode) {
 	for i in 0..sub.deps.Len() {
-		if let .Some(dep) = sub.deps.Get(i) {
-			RemoveNodeById(var dep.subs, sub.id)
-		}
+		RemoveNodeById(var sub.deps[i].subs, sub.id)
 	}
 	sub.deps.Clear()
 	sub.depVersions.Clear()
+	sub.depCursor = 0
 }
 
 fun EnqueueEffect(rt: ^Runtime, eff: ^GraphNode) {
@@ -211,11 +261,11 @@ fun EnqueueEffect(rt: ^Runtime, eff: ^GraphNode) {
 }
 
 fun PropagateCheck(rt: ^Runtime, node: ^GraphNode) {
-	for i in 0..node.subs.Len() {
-		if let .Some(sub) = node.subs.Get(i) {
-			if sub.disposed {
-				continue
-			}
+	let subLen = node.subs.Len()
+	var i: I64 = 0
+	for i < subLen {
+		let sub = node.subs[i]
+		if !sub.disposed {
 			match sub.kind {
 				.Signal => {}
 				.Computed => {
@@ -232,16 +282,17 @@ fun PropagateCheck(rt: ^Runtime, node: ^GraphNode) {
 				}
 			}
 		}
+		i += 1
 	}
 }
 
 fun PropagateDirty(source: ^GraphNode) {
 	let rt = GetRuntime()
-	for i in 0..source.subs.Len() {
-		if let .Some(sub) = source.subs.Get(i) {
-			if sub.disposed {
-				continue
-			}
+	let subLen = source.subs.Len()
+	var i: I64 = 0
+	for i < subLen {
+		let sub = source.subs[i]
+		if !sub.disposed {
 			match sub.kind {
 				.Signal => {}
 				.Computed => {
@@ -257,6 +308,7 @@ fun PropagateDirty(source: ^GraphNode) {
 				}
 			}
 		}
+		i += 1
 	}
 	if rt.batchDepth == 0 {
 		FlushEffects()
@@ -275,22 +327,17 @@ fun EnsureUpdated(node: ^GraphNode) {
 	}
 	if node.state == .Check {
 		var dirty = false
-		for i in 0..node.deps.Len() {
-			if let .Some(dep) = node.deps.Get(i) {
-				EnsureUpdated(dep)
-				match node.depVersions.Get(i) {
-					.Some(ver) => {
-						if dep.version != ver {
-							dirty = true
-							break
-						}
-					}
-					.None => {
-						dirty = true
-						break
-					}
-				}
+		let depLen = node.deps.Len()
+		let verLen = node.depVersions.Len()
+		var i: I64 = 0
+		for i < depLen {
+			let dep = node.deps[i]
+			EnsureUpdated(dep)
+			if i >= verLen || dep.version != node.depVersions[i] {
+				dirty = true
+				break
 			}
+			i += 1
 		}
 		if !dirty {
 			node.state = .Clean
@@ -318,20 +365,16 @@ fun EffectNeedsUpdate(eff: ^GraphNode) -> Bool {
 	if eff.state == .Clean {
 		return false
 	}
-	for i in 0..eff.deps.Len() {
-		if let .Some(dep) = eff.deps.Get(i) {
-			EnsureUpdated(dep)
-			match eff.depVersions.Get(i) {
-				.Some(ver) => {
-					if dep.version != ver {
-						return true
-					}
-				}
-				.None => {
-					return true
-				}
-			}
+	let depLen = eff.deps.Len()
+	let verLen = eff.depVersions.Len()
+	var i: I64 = 0
+	for i < depLen {
+		let dep = eff.deps[i]
+		EnsureUpdated(dep)
+		if i >= verLen || dep.version != eff.depVersions[i] {
+			return true
 		}
+		i += 1
 	}
 	eff.state = .Clean
 	false
@@ -343,19 +386,6 @@ fun FlushEffects() {
 		return
 	}
 	rt.flushing = true
-	defer {
-		rt.flushing = false
-		if !rt.notifying && rt.afterFlush.Len() > 0 {
-			rt.notifying = true
-			let ids = rt.afterFlush.Keys()
-			for i in 0..ids.Len() {
-				if let .Some(entry) = rt.afterFlush.Get(ids.Get(i) ?? 0) {
-					Untrack(entry.cb)
-				}
-			}
-			rt.notifying = false
-		}
-	}
 	var iterations: I64 = 0
 	for rt.pendingEffects.Len() > 0 {
 		if iterations >= MAX_FLUSH_ITERATIONS {
@@ -370,13 +400,24 @@ fun FlushEffects() {
 		}
 		iterations += 1
 		let pLen = rt.pendingEffects.Len()
-		var current = List[^GraphNode].WithCapacity(pLen)
-		for idx in 0..pLen {
-			current.Push(rt.pendingEffects[idx])
-		}
-		rt.pendingEffects.Clear()
-		for i in 0..current.Len() {
-			if let .Some(eff) = current.Get(i) {
+		if pLen == 1 {
+			let eff = rt.pendingEffects[0]
+			rt.pendingEffects.Clear()
+			eff.queued = false
+			if EffectNeedsUpdate(eff) {
+				if let .Some(runFn) = eff.runEffect {
+					runFn()
+				}
+			}
+		} else {
+			let current = rt.flushScratch
+			current.Clear()
+			for idx in 0..pLen {
+				current.Push(rt.pendingEffects[idx])
+			}
+			rt.pendingEffects.Clear()
+			for i in 0..current.Len() {
+				let eff = current[i]
 				eff.queued = false
 				if EffectNeedsUpdate(eff) {
 					if let .Some(runFn) = eff.runEffect {
@@ -384,7 +425,19 @@ fun FlushEffects() {
 					}
 				}
 			}
+			current.Clear()
 		}
+	}
+	rt.flushing = false
+	if !rt.notifying && rt.afterFlush.Len() > 0 {
+		rt.notifying = true
+		let ids = rt.afterFlush.Keys()
+		for i in 0..ids.Len() {
+			if let .Some(entry) = rt.afterFlush.Get(ids.Get(i) ?? 0) {
+				Untrack(entry.cb)
+			}
+		}
+		rt.notifying = false
 	}
 }
 

@@ -8,7 +8,7 @@ Zero-VDOM fine-grained reactive web UI framework for [Lin](https://github.com/li
 
 ```toml
 [dependencies]
-"lin-community/loom" = "0.2.2"
+"lin-community/loom" = "0.2.4"
 ```
 
 ```bash
@@ -89,7 +89,15 @@ node scripts/dev-server.mjs --root examples/todomvc --entry examples/todomvc --o
 lin build --target js-none --sourcemap -o .lin/loom.mjs
 ```
 
-Includes a dedicated benchmark suite (`loom_bench_test.lin`) covering reactive flushing and keyed list reconciliation.
+Includes a dedicated benchmark suite (`loom_bench_test.lin`) covering reactive flushing, keyed list reconciliation, and headless SSR rendering.
+
+### Benchmarks (`Lin 0.22.0-rc.1 --opt speed --samples 5 --time 200ms`, `aarch64-macos`)
+
+| Benchmark | `0.2.3` Baseline | `0.2.4` Optimized | Speedup | Allocs/op |
+| --- | ---: | ---: | ---: | ---: |
+| `BenchSignalDependencyChain100` | `348.0 us` (`16.9 KB`, `295`) | **`175.3 us`** (`0 B`, `0`) | **1.99×** | **-100%** |
+| `BenchKeyedForDiffReorder200` | `691.2 us` (`224.9 KB`, `833`) | **`550.6 us`** (`202.9 KB`, `800`) | **1.26×** | -4% |
+| `BenchLoomSsrRender200` | `1.1 ms` (`555.0 KB`, `7520`) | **`782.8 us`** (`494.6 KB`, `5319`) | **1.41×** | -29% |
 
 ## TodoMVC Example
 

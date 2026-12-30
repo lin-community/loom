@@ -1,5 +1,4 @@
 //! Internal hydration cursor stack for zero-recreation SSR client hydration (`Hydrate`).
-@file:Unsafe
 
 import web.dom
 
@@ -13,21 +12,30 @@ struct HydrateState {
 	frames: List[^HydrateFrame]
 }
 
+// SAFETY: Single-threaded UI hydration cursor stack (also built for js-none/wasm32-wasi without Mutex).
 unsafe var gHydrate: ?^HydrateState = .None
 
 fun EnsureHydrateState() -> ^HydrateState {
-	if let .Some(st) = gHydrate {
-		return st
+	// SAFETY: Reads/lazily initializes the process-local hydration stack on the UI thread.
+	unsafe {
+		if let .Some(st) = gHydrate {
+			return st
+		}
+		let st = box HydrateState{ frames: List[^HydrateFrame].New() }
+		gHydrate = .Some(st)
+		st
 	}
-	let st = box HydrateState{ frames: List[^HydrateFrame].New() }
-	gHydrate = .Some(st)
-	st
 }
 
 /// Returns true if a hydration pass is currently active.
 fun IsHydrating() -> Bool {
-	let st = EnsureHydrateState()
-	st.frames.Len() > 0
+	// SAFETY: Reads the process-local hydration stack pointer on the UI thread.
+	unsafe {
+		match gHydrate {
+			.Some(st) => st.frames.Len() > 0
+			.None => false
+		}
+	}
 }
 
 /// Pushes a hydration frame for `parent` capturing its existing children snapshot.
@@ -47,15 +55,19 @@ fun PopHydrateFrame() {
 }
 
 fun CurrentHydrateFrame(parent: dom.NodeId) -> ?^HydrateFrame {
-	let st = EnsureHydrateState()
+	// SAFETY: Fast-path read of the process-local hydration stack pointer on the UI thread.
+	let stOpt = unsafe { gHydrate }
+	let st = match stOpt {
+		.Some(s) => s
+		.None => return .None
+	}
 	let n = st.frames.Len()
 	if n == 0 {
 		return .None
 	}
-	if let .Some(top) = st.frames.Get(n - 1) {
-		if top.parent == parent {
-			return .Some(top)
-		}
+	let top = st.frames[n - 1]
+	if top.parent == parent {
+		return .Some(top)
 	}
 	.None
 }
@@ -65,11 +77,10 @@ fun TryClaimHydrateElement(parent: dom.NodeId, tag: String) -> ?dom.NodeId {
 	if let .Some(frame) = CurrentHydrateFrame(parent) {
 		let lowerTag = tag.ToAsciiLower()
 		if frame.index < frame.children.Len() {
-			if let .Some(cand) = frame.children.Get(frame.index) {
-				if dom.NodeKind(cand) == "element" && dom.TagName(cand) == lowerTag {
-					frame.index += 1
-					return .Some(cand)
-				}
+			let cand = frame.children[frame.index]
+			if dom.NodeKind(cand) == "element" && dom.TagName(cand) == lowerTag {
+				frame.index += 1
+				return .Some(cand)
 			}
 		}
 	}
@@ -80,11 +91,10 @@ fun TryClaimHydrateElement(parent: dom.NodeId, tag: String) -> ?dom.NodeId {
 fun TryClaimHydrateText(parent: dom.NodeId) -> ?dom.NodeId {
 	if let .Some(frame) = CurrentHydrateFrame(parent) {
 		if frame.index < frame.children.Len() {
-			if let .Some(cand) = frame.children.Get(frame.index) {
-				if dom.NodeKind(cand) == "text" {
-					frame.index += 1
-					return .Some(cand)
-				}
+			let cand = frame.children[frame.index]
+			if dom.NodeKind(cand) == "text" {
+				frame.index += 1
+				return .Some(cand)
 			}
 		}
 	}
@@ -97,10 +107,9 @@ fun PeekHydrateComment(parent: dom.NodeId, marker: String) -> ?dom.NodeId {
 	if let .Some(frame) = CurrentHydrateFrame(parent) {
 		var i = frame.index
 		for i < frame.children.Len() {
-			if let .Some(cand) = frame.children.Get(i) {
-				if dom.NodeKind(cand) == "comment" && dom.GetText(cand) == marker {
-					return .Some(cand)
-				}
+			let cand = frame.children[i]
+			if dom.NodeKind(cand) == "comment" && dom.GetText(cand) == marker {
+				return .Some(cand)
 			}
 			i += 1
 		}
@@ -113,11 +122,9 @@ fun AdvancePastHydrateNode(parent: dom.NodeId, target: dom.NodeId) {
 	if let .Some(frame) = CurrentHydrateFrame(parent) {
 		var i = frame.index
 		for i < frame.children.Len() {
-			if let .Some(cand) = frame.children.Get(i) {
-				if cand == target {
-					frame.index = i + 1
-					return
-				}
+			if frame.children[i] == target {
+				frame.index = i + 1
+				return
 			}
 			i += 1
 		}
