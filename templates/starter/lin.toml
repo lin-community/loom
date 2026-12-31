@@ -1,6 +1,7 @@
 [package]
 name = "{{PKG_NAME}}"
 version = "0.1.0"
+lin = ">=0.22.0"
 entry = "src"
 description = "Starter application built with Loom (.loom SFC) and Lin."
 description_zh = "基于 Loom（.loom 单文件组件）与 Lin 构建的起步应用。"
