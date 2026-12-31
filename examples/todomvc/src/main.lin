@@ -98,7 +98,7 @@ pub fun CreateTodoApp() -> TodoApp {
 		let list = items.Get()
 		let mode = filterMode.Get()
 		let desc = sortDesc.Get()
-		var filtered = List[TodoItem].New()
+		let filtered = List[TodoItem].New()
 		for i in 0..list.Len() {
 			if let .Some(it) = list.Get(i) {
 				var keep = true
@@ -113,7 +113,7 @@ pub fun CreateTodoApp() -> TodoApp {
 			}
 		}
 		if desc && filtered.Len() > 1 {
-			var rev = List[TodoItem].New()
+			let rev = List[TodoItem].New()
 			var idx = filtered.Len() - 1
 			for idx >= 0 {
 				if let .Some(it) = filtered.Get(idx) {
@@ -153,7 +153,7 @@ def TodoApp {
 		self.counter.next += 1
 		reactivity.Batch { =>
 			self.items.Update((prev: List[TodoItem]) => {
-				var next = List[TodoItem].New()
+				let next = List[TodoItem].New()
 				for i in 0..prev.Len() {
 					if let .Some(it) = prev.Get(i) {
 						next.Push(it)
@@ -173,7 +173,7 @@ def TodoApp {
 
 	pub fun ToggleTodo(self, id: I64) {
 		self.items.Update((prev: List[TodoItem]) => {
-			var next = List[TodoItem].New()
+			let next = List[TodoItem].New()
 			for i in 0..prev.Len() {
 				if let .Some(it) = prev.Get(i) {
 					if it.id == id {
@@ -189,7 +189,7 @@ def TodoApp {
 
 	pub fun SetTodoCompleted(self, id: I64, completed: Bool) {
 		self.items.Update((prev: List[TodoItem]) => {
-			var next = List[TodoItem].New()
+			let next = List[TodoItem].New()
 			for i in 0..prev.Len() {
 				if let .Some(it) = prev.Get(i) {
 					if it.id == id {
@@ -206,7 +206,7 @@ def TodoApp {
 	pub fun ToggleAll(self) {
 		let target = !self.allCompleted.Peek()
 		self.items.Update((prev: List[TodoItem]) => {
-			var next = List[TodoItem].New()
+			let next = List[TodoItem].New()
 			for i in 0..prev.Len() {
 				if let .Some(it) = prev.Get(i) {
 					next.Push(TodoItem{ id: it.id; title: it.title; completed: target })
@@ -230,7 +230,7 @@ def TodoApp {
 				self.DeleteTodo(id)
 			} else {
 				self.items.Update((prev: List[TodoItem]) => {
-					var next = List[TodoItem].New()
+					let next = List[TodoItem].New()
 					for i in 0..prev.Len() {
 						if let .Some(it) = prev.Get(i) {
 							if it.id == id {
@@ -258,7 +258,7 @@ def TodoApp {
 	pub fun DeleteTodo(self, id: I64) {
 		reactivity.Batch { =>
 			self.items.Update((prev: List[TodoItem]) => {
-				var next = List[TodoItem].New()
+				let next = List[TodoItem].New()
 				for i in 0..prev.Len() {
 					if let .Some(it) = prev.Get(i) {
 						if it.id != id {
@@ -277,7 +277,7 @@ def TodoApp {
 
 	pub fun ClearCompleted(self) {
 		self.items.Update((prev: List[TodoItem]) => {
-			var next = List[TodoItem].New()
+			let next = List[TodoItem].New()
 			for i in 0..prev.Len() {
 				if let .Some(it) = prev.Get(i) {
 					if !it.completed {

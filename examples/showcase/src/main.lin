@@ -257,7 +257,7 @@ fun RenderHeader(app: ShowcaseApp) -> loom.El {
 pub fun RenderShowcaseView(app: ShowcaseApp) -> loom.View {
 	reactivity.Provide(app.themeCtx, app.theme)
 
-	var branches = List[loom.SwitchBranch].New()
+	let branches = List[loom.SwitchBranch].New()
 	branches.Push(loom.MatchBranch(
 		=> {
 			let p = app.router.Path()
