@@ -48,20 +48,24 @@ jobs:
         run: lin --version
 
       - name: Format check
-        run: lin fmt --check
+        run: lin fmt --check .
 
       - name: Type check
-        run: lin check --deny-warnings
+        run: lin check --deny-warnings --include-tests .
 
-      - name: Run tests (Unix)
-        if: runner.os != 'Windows'
-        shell: bash
-        run: '"$HOME/.lin/bin/lin" test'
+      - name: Run tests
+        run: lin test --no-cache -v .
 
-      - name: Run tests (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: lin test
+      - name: Run tests (opt speed)
+        run: lin test --no-cache --opt speed -v .
+
+      - name: Race tests (Linux)
+        if: runner.os == 'Linux'
+        run: lin test --no-cache --race -v .
+
+      - name: UBSan tests (Linux)
+        if: runner.os == 'Linux'
+        run: lin test --no-cache --ubsan -v .
 
       - name: Build js-none target
         run: lin build --target js-none -o .lin/loom.mjs

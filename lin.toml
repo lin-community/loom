@@ -1,6 +1,6 @@
 [package]
 name = "loom"
-version = "0.2.5"
+version = "0.2.6"
 lin = ">=0.22.0"
 entry = "src"
 description = "Zero-VDOM fine-grained reactive web UI framework for Lin, inspired by Vue 3 Vapor Mode."
